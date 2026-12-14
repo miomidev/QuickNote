@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle drop shadow behind note page -->
+    <path
+        android:pathData="M37,31L63,31L75,43L75,77A6,6 0 0,1 69,83L37,83A6,6 0 0,1 31,77L31,37A6,6 0 0,1 37,31Z"
+        android:fillColor="#0F172A"
+        android:fillAlpha="0.18" />
+
+    <!-- Main white rounded note page with top-right folded corner -->
+    <path
+        android:pathData="M36,28L62,28L74,40L74,74A6,6 0 0,1 68,80L36,80A6,6 0 0,1 30,74L30,34A6,6 0 0,1 36,28Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Folded corner flap -->
+    <path
+        android:pathData="M62,28L62,36A4,4 0 0,0 66,40L74,40Z"
+        android:fillColor="#BFDBFE" />
+
+    <!-- Note lines inside notepad -->
+    <path
+        android:pathData="M38,46L56,46A2,2 0 0,1 58,48A2,2 0 0,1 56,50L38,50A2,2 0 0,1 36,48A2,2 0 0,1 38,46Z"
+        android:fillColor="#2563EB" />
+
+    <path
+        android:pathData="M38,55L64,55A2,2 0 0,1 66,57A2,2 0 0,1 64,59L38,59A2,2 0 0,1 36,57A2,2 0 0,1 38,55Z"
+        android:fillColor="#3B82F6" />
+
+    <path
+        android:pathData="M38,64L53,64A2,2 0 0,1 55,66A2,2 0 0,1 53,68L38,68A2,2 0 0,1 36,66A2,2 0 0,1 38,64Z"
+        android:fillColor="#93C5FD" />
+
+    <!-- Sleek circular pen accent badge at bottom-right -->
+    <path
+        android:pathData="M69,71m-11,0a11,11 0,1 1,22 0a11,11 0,1 1,-22 0"
+        android:fillColor="#1D4ED8"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.5" />
+
+    <!-- White pen nib icon inside badge -->
+    <path
+        android:pathData="M64,76L65.2,71.8L71.6,65.4A1.5,1.5 0 0,1 73.7,65.4L74.6,66.3A1.5,1.5 0 0,1 74.6,68.4L68.2,74.8Z"
+        android:fillColor="#FFFFFF" />
+</vector>

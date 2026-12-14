@@ -33,6 +33,14 @@ class OverlayBridge {
     }
   }
 
+  Future<bool> requestAccessibilityPermission() async {
+    try {
+      return await _methodChannel.invokeMethod<bool>('requestAccessibilityPermission') ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   Future<bool> requestNotificationPermission() async {
     try {
       return await _methodChannel.invokeMethod<bool>('requestNotificationPermission') ?? false;
@@ -73,7 +81,45 @@ class OverlayBridge {
     try {
       await _methodChannel.invokeMethod<bool>('setExtractionMode', {'mode': mode});
     } on MissingPluginException {
-      // Ignore on unsupported platforms (e.g. unit tests / web)
+      // Ignore on unsupported platforms
+    }
+  }
+
+  Future<AiSettingsModel> getAiConfig() async {
+    try {
+      final map = await _methodChannel.invokeMethod<Map<dynamic, dynamic>>('getAiConfig');
+      if (map == null) return AiSettingsModel.defaults();
+      return AiSettingsModel.fromMap(map);
+    } on MissingPluginException {
+      return AiSettingsModel.defaults();
+    }
+  }
+
+  Future<void> saveAiConfig(AiSettingsModel settings) async {
+    try {
+      await _methodChannel.invokeMethod<bool>('saveAiConfig', settings.toMap());
+    } on MissingPluginException {
+      // Ignore on unsupported platforms
+    }
+  }
+
+  Future<({bool success, String message})> testAiConnection(AiSettingsModel settings) async {
+    try {
+      final res = await _methodChannel.invokeMethod<Map<dynamic, dynamic>>(
+        'testAiConnection',
+        settings.toMap(),
+      );
+      if (res == null) {
+        return (success: false, message: 'Tidak ada respons dari native layer');
+      }
+      return (
+        success: res['success'] == true,
+        message: (res['message'] as String?) ?? '',
+      );
+    } on MissingPluginException {
+      return (success: false, message: 'Hanya tersedia di perangkat Android');
+    } on PlatformException catch (e) {
+      return (success: false, message: e.message ?? 'Error koneksi');
     }
   }
 

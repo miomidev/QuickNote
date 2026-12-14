@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_label">QuickNote Testing Assistant</string>
+    <string name="accessibility_service_description">Membantu auto-scroll pembacaan halaman panjang dan pengisian otomatis pada aplikasi yang sedang dibuka di layar.</string>
+</resources>

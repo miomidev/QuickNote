@@ -73,12 +73,10 @@ E. Masyarakat tidak puas dengan kesejahteraan hidup mereka walaupun terjadi eksp
       expect(merged.detectedType, 'Pilihan Ganda');
       expect(merged.options.length, 5);
       expect(merged.question, contains('Eksploitasi minyak bumi di Provinsi A memicu perdebatan'));
-      // Overlap "pernyataan di bawah ini yang BENAR?" must appear only once!
       expect(
         'pernyataan di bawah ini yang BENAR?'.allMatches(merged.question).length,
         1,
       );
-      // Option B must take the fuller text from the second scrolled scan
       expect(
         merged.options[1],
         'B. Tidak adanya demo masyarakat terhadap penolakan eksploitasi minyak bumi di Provinsi A',
@@ -98,12 +96,24 @@ E. Masyarakat tidak puas dengan kesejahteraan hidup mereka walaupun terjadi eksp
     });
   });
 
-  testWidgets('QuickNoteApp renders Simulator, Editor, and Riwayat tabs', (tester) async {
+  testWidgets('QuickNoteApp renders Simulator, Pengaturan AI, Editor, and Riwayat tabs', (tester) async {
     await tester.pumpWidget(const QuickNoteApp());
     await tester.pumpAndSettle();
 
     expect(find.text('QuickNote'), findsOneWidget);
     expect(find.text('Aktifkan Floating QuickNote'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Aksesibilitas (Auto-Scroll & Auto-Jawab)'),
+      200,
+    );
+    expect(find.text('Aksesibilitas (Auto-Scroll & Auto-Jawab)'), findsOneWidget);
+
+    await tester.tap(find.text('Pengaturan AI'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Preset Provider Pihak Ketiga'), findsOneWidget);
+    expect(find.text('Konfigurasi API & Model'), findsOneWidget);
 
     await tester.tap(find.text('Editor & Uji'));
     await tester.pumpAndSettle();

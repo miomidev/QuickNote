@@ -48,8 +48,11 @@ data class VisualCard(
     val rows: MutableList<ContentRow>,
     var optionLetter: String? = null
 ) {
+    val left: Int get() = rows.minOf { it.left }
+    val right: Int get() = rows.maxOf { it.right }
     val top: Int get() = rows.minOf { it.top }
     val bottom: Int get() = rows.maxOf { it.bottom }
+    val centerX: Int get() = (left + right) / 2
     val centerY: Int get() = (top + bottom) / 2
     val anchorLeft: Int get() = rows.first().left
     val avgRowHeight: Double get() = rows.map { it.height }.average().coerceAtLeast(12.0)
@@ -78,7 +81,9 @@ data class ExtractedQuestion(
     val question: String,
     val options: List<String>,
     val formattedText: String,
-    val rawText: String
+    val rawText: String,
+    val optionTapPoints: Map<String, Pair<Float, Float>> = emptyMap(),
+    val hasBottomOptionComplete: Boolean = false
 )
 
 object QuestionExtractor {
@@ -92,13 +97,147 @@ object QuestionExtractor {
 
     private val navTokenCleanupRegex = Regex("""^[<>«»←→‹›•\-_|\s]+|[<>«»←→‹›•\-_|\s]+$""")
     private val navPhraseRegex = Regex(
-        """^(?:sebelumnya|berikutnya|selanjutnya|ragu(?:-ragu)?|selesai|lewati|kembali|kirim(?:\s+jawaban)?|simpan(?:\s+jawaban)?|kumpulkan|lihat\s+pembahasan|pembahasan|tandai(?:\s+soal)?|sebelumnya\s+(?:berikutnya|selanjutnya|selesai)|(?:ragu(?:-ragu)?\s+)?(?:berikutnya|selanjutnya))$""",
+        """^(?:sebelumnya|berikutnya|selanjutnya|ragu(?:-ragu)?|selesai|lewati|kembali|kirim(?:\s+jawaban)?|submit|next|back|clear\s+form|kosongkan\s+formulir|jawaban\s+anda|your\s+answer|teks\s+jawaban\s+(?:singkat|panjang)|\*\s*menunjukkan\s+pertanyaan.*|\*\s*indicates\s+required.*|jangan\s+pernah\s+mengirimkan\s+sandi.*|google\s+formulir|google\s+forms|simpan(?:\s+jawaban)?|kumpulkan|lihat\s+pembahasan|pembahasan|tandai(?:\s+soal)?|sebelumnya\s+(?:berikutnya|selanjutnya|selesai)|(?:ragu(?:-ragu)?\s+)?(?:berikutnya|selanjutnya))$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val browserUrlBarRegex = Regex(
+        """(?:https?://|docs\.google\.com|forms\.gle|\b[a-z0-9-]+\.(?:com|id|co\.id|net|org|edu)/)""",
         RegexOption.IGNORE_CASE
     )
     private val selfOverlayNoiseRegex = Regex(
-        """^(?:QuickNote|QN|Scan\s*&\s*Salin|Scan\s*Baru|\+\s*Gabung|Preview|Stop|Salin\s*PG|Salin\s*Soal\s*Saja)$""",
+        """^(?:QuickNote(?:\s*AI)?|QN|Scan\s*&\s*Salin|Scan\s*Baru|Scan\s*Lengkap|Auto-Jawab(?:\s*Soal)?|Tanya\s*AI|Salin|\+\s*Gabung|Preview|Detail|Stop|Salin\s*PG|Salin\s*Soal(?:\s*Saja)?)$""",
         RegexOption.IGNORE_CASE
     )
+    private val imageCueRegex = Regex(
+        """\b(?:perhatikan\s+(?:gambar|grafik|diagram|tabel|bagan|ilustrasi|kurva|peta)|(?:gambar|grafik|diagram|bagan|kurva)\s+(?:di\s+atas|di\s+bawah|berikut))\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun areFramesVirtuallySame(prev: Bitmap, curr: Bitmap): Boolean {
+        if (prev.width != curr.width || prev.height != curr.height) return false
+        val w = curr.width
+        val h = curr.height
+        if (w <= 0 || h <= 0) return false
+
+        val startX = (w * 0.12).toInt()
+        val endX = (w * 0.88).toInt()
+        val startY = (h * 0.18).toInt()
+        val endY = (h * 0.82).toInt()
+
+        val stepX = max(1, (endX - startX) / 22)
+        val stepY = max(1, (endY - startY) / 26)
+
+        var total = 0
+        var changed = 0
+        var y = startY
+        while (y < endY) {
+            var x = startX
+            while (x < endX) {
+                val p1 = prev.getPixel(x, y)
+                val p2 = curr.getPixel(x, y)
+                val diff = abs(Color.red(p1) - Color.red(p2)) +
+                    abs(Color.green(p1) - Color.green(p2)) +
+                    abs(Color.blue(p1) - Color.blue(p2))
+                if (diff > 36) {
+                    changed++
+                }
+                total++
+                x += stepX
+            }
+            y += stepY
+        }
+        if (total == 0) return true
+        return (changed.toDouble() / total.toDouble()) < 0.018
+    }
+
+    fun hasVisualDiagramOrImage(
+        bitmap: Bitmap,
+        visionText: Text,
+        extractedText: String
+    ): Boolean {
+        if (imageCueRegex.containsMatchIn(extractedText)) {
+            return true
+        }
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return false
+
+        val contentTop = (h * 0.14).toInt()
+        val contentBottom = (h * 0.85).toInt()
+        if (contentBottom <= contentTop) return false
+
+        // Mark Y rows occupied by OCR lines
+        val occupied = BooleanArray(h)
+        for (block in visionText.textBlocks) {
+            for (line in block.lines) {
+                val box = line.boundingBox ?: continue
+                val pad = 8
+                val t = (box.top - pad).coerceIn(0, h - 1)
+                val b = (box.bottom + pad).coerceIn(0, h - 1)
+                for (yy in t..b) {
+                    occupied[yy] = true
+                }
+            }
+        }
+
+        // Look for any vertical text-free gap >= 11% of screen height containing non-background graphics
+        val minGapHeight = (h * 0.11).toInt().coerceAtLeast(80)
+        var gapStart = -1
+        for (y in contentTop..contentBottom) {
+            if (!occupied[y]) {
+                if (gapStart == -1) gapStart = y
+            } else {
+                if (gapStart != -1 && (y - gapStart) >= minGapHeight) {
+                    if (bandHasGraphicContent(bitmap, gapStart, y)) return true
+                }
+                gapStart = -1
+            }
+        }
+        if (gapStart != -1 && (contentBottom - gapStart) >= minGapHeight) {
+            if (bandHasGraphicContent(bitmap, gapStart, contentBottom)) return true
+        }
+        return false
+    }
+
+    private fun bandHasGraphicContent(bitmap: Bitmap, topY: Int, bottomY: Int): Boolean {
+        val w = bitmap.width
+        val startX = (w * 0.16).toInt()
+        val endX = (w * 0.84).toInt()
+        val stepX = max(1, (endX - startX) / 28)
+        val stepY = max(1, (bottomY - topY) / 18)
+
+        var samples = 0
+        var nonWhitePixels = 0
+        var highContrastTransitions = 0
+
+        var y = topY + stepY / 2
+        while (y < bottomY) {
+            var prevLuma = -1
+            var x = startX
+            while (x < endX) {
+                val px = bitmap.getPixel(x, y)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                val luma = (r * 299 + g * 587 + b * 114) / 1000
+                // Bimbel RBS background/cards are white/very light gray (luma > 235)
+                if (luma < 215 || abs(r - g) > 26 || abs(g - b) > 26) {
+                    nonWhitePixels++
+                }
+                if (prevLuma >= 0 && abs(luma - prevLuma) > 38) {
+                    highContrastTransitions++
+                }
+                prevLuma = luma
+                samples++
+                x += stepX
+            }
+            y += stepY
+        }
+        if (samples == 0) return false
+        val nonWhiteRatio = nonWhitePixels.toDouble() / samples.toDouble()
+        val transitionRatio = highContrastTransitions.toDouble() / samples.toDouble()
+        return nonWhiteRatio >= 0.065 && transitionRatio >= 0.035
+    }
 
     fun isFrameBlockedByFlagSecure(bitmap: Bitmap): Boolean {
         val width = bitmap.width
@@ -160,7 +299,9 @@ object QuestionExtractor {
                 val box = line.boundingBox ?: continue
                 val txt = line.text.trim()
                 if (txt.isEmpty()) continue
-                if (box.top < maxHeaderScanY && timerAnywhereRegex.containsMatchIn(txt)) {
+                if (box.top < maxHeaderScanY &&
+                    (timerAnywhereRegex.containsMatchIn(txt) || browserUrlBarRegex.containsMatchIn(txt))
+                ) {
                     val lineH = max(1, box.bottom - box.top)
                     headerCutoffY = max(headerCutoffY, box.bottom + (lineH * 0.55).toInt())
                 }
@@ -436,7 +577,15 @@ object QuestionExtractor {
 
         val questionParagraphs = mutableListOf<String>()
         val optionsMap = TreeMap<String, String>()
+        val tapPoints = mutableMapOf<String, Pair<Float, Float>>()
 
+        for (badge in badges) {
+            val bx = (badge.left + badge.right) / 2f
+            val by = badge.centerY.toFloat()
+            tapPoints[badge.letter] = bx to by
+        }
+
+        var bottomOptionComplete = false
         if (isPgScreen && firstOptionIdx >= 0) {
             for (i in 0 until firstOptionIdx) {
                 val p = cards[i].joinedText()
@@ -449,6 +598,10 @@ object QuestionExtractor {
                 if (text.isEmpty()) continue
                 if (card.optionLetter != null) {
                     activeLetter = card.optionLetter!!
+                    tapPoints[activeLetter] = card.centerX.toFloat() to card.centerY.toFloat()
+                    if (activeLetter == "E" && card.bottom < (safeHeight * 0.83).toInt()) {
+                        bottomOptionComplete = true
+                    }
                     val existing = optionsMap[activeLetter]
                     optionsMap[activeLetter] = if (existing.isNullOrEmpty()) text else "$existing $text"
                 } else if (activeLetter != null) {
@@ -466,7 +619,9 @@ object QuestionExtractor {
             questionParagraphs = questionParagraphs,
             optionsMap = optionsMap,
             requestedMode = requestedMode,
-            rawText = rawText
+            rawText = rawText,
+            optionTapPoints = tapPoints,
+            hasBottomOptionComplete = bottomOptionComplete
         )
     }
 
@@ -517,7 +672,9 @@ object QuestionExtractor {
             questionParagraphs = mergedParagraphs,
             optionsMap = mergedOptions,
             requestedMode = requestedMode,
-            rawText = combinedRaw
+            rawText = combinedRaw,
+            optionTapPoints = next.optionTapPoints,
+            hasBottomOptionComplete = previous.hasBottomOptionComplete || next.hasBottomOptionComplete
         )
     }
 
@@ -526,7 +683,9 @@ object QuestionExtractor {
             questionParagraphs = existing.questionParagraphs,
             optionsMap = existing.optionsMap,
             requestedMode = requestedMode,
-            rawText = existing.rawText
+            rawText = existing.rawText,
+            optionTapPoints = existing.optionTapPoints,
+            hasBottomOptionComplete = existing.hasBottomOptionComplete
         )
     }
 
@@ -534,7 +693,9 @@ object QuestionExtractor {
         questionParagraphs: List<String>,
         optionsMap: Map<String, String>,
         requestedMode: String,
-        rawText: String
+        rawText: String,
+        optionTapPoints: Map<String, Pair<Float, Float>> = emptyMap(),
+        hasBottomOptionComplete: Boolean = false
     ): ExtractedQuestion {
         val hasValidPg = optionsMap.size >= 2 ||
             (optionsMap.size == 1 && requestedMode.equals("pg", ignoreCase = true))
@@ -572,7 +733,9 @@ object QuestionExtractor {
             question = finalQuestion,
             options = formattedOptions,
             formattedText = formattedText,
-            rawText = rawText
+            rawText = rawText,
+            optionTapPoints = optionTapPoints,
+            hasBottomOptionComplete = hasBottomOptionComplete
         )
     }
 

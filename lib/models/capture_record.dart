@@ -3,49 +3,132 @@ import 'dart:convert';
 class OverlayStatus {
   const OverlayStatus({
     required this.overlayGranted,
+    required this.accessibilityGranted,
     required this.notificationGranted,
     required this.mediaProjectionReady,
     required this.serviceRunning,
     required this.mode,
+    required this.actionMode,
+    required this.apiKeyConfigured,
   });
 
   factory OverlayStatus.empty() => const OverlayStatus(
         overlayGranted: false,
+        accessibilityGranted: false,
         notificationGranted: false,
         mediaProjectionReady: false,
         serviceRunning: false,
         mode: 'auto',
+        actionMode: 'ask_ai',
+        apiKeyConfigured: false,
       );
 
   factory OverlayStatus.fromMap(Map<dynamic, dynamic> map) {
     return OverlayStatus(
       overlayGranted: map['overlayGranted'] == true,
+      accessibilityGranted: map['accessibilityGranted'] == true,
       notificationGranted: map['notificationGranted'] == true,
       mediaProjectionReady: map['mediaProjectionReady'] == true,
       serviceRunning: map['serviceRunning'] == true,
       mode: (map['mode'] as String?) ?? 'auto',
+      actionMode: (map['actionMode'] as String?) ?? 'ask_ai',
+      apiKeyConfigured: map['apiKeyConfigured'] == true,
     );
   }
 
   final bool overlayGranted;
+  final bool accessibilityGranted;
   final bool notificationGranted;
   final bool mediaProjectionReady;
   final bool serviceRunning;
   final String mode;
+  final String actionMode;
+  final bool apiKeyConfigured;
 
   OverlayStatus copyWith({
     bool? overlayGranted,
+    bool? accessibilityGranted,
     bool? notificationGranted,
     bool? mediaProjectionReady,
     bool? serviceRunning,
     String? mode,
+    String? actionMode,
+    bool? apiKeyConfigured,
   }) {
     return OverlayStatus(
       overlayGranted: overlayGranted ?? this.overlayGranted,
+      accessibilityGranted: accessibilityGranted ?? this.accessibilityGranted,
       notificationGranted: notificationGranted ?? this.notificationGranted,
       mediaProjectionReady: mediaProjectionReady ?? this.mediaProjectionReady,
       serviceRunning: serviceRunning ?? this.serviceRunning,
       mode: mode ?? this.mode,
+      actionMode: actionMode ?? this.actionMode,
+      apiKeyConfigured: apiKeyConfigured ?? this.apiKeyConfigured,
+    );
+  }
+}
+
+class AiSettingsModel {
+  const AiSettingsModel({
+    required this.baseUrl,
+    required this.apiKey,
+    required this.textModel,
+    required this.visionModel,
+    required this.visionRouting,
+    required this.actionMode,
+  });
+
+  factory AiSettingsModel.defaults() => const AiSettingsModel(
+        baseUrl: 'https://openrouter.ai/api/v1',
+        apiKey: '',
+        textModel: 'deepseek/deepseek-chat',
+        visionModel: 'google/gemini-2.5-flash',
+        visionRouting: 'hybrid',
+        actionMode: 'ask_ai',
+      );
+
+  factory AiSettingsModel.fromMap(Map<dynamic, dynamic> map) {
+    return AiSettingsModel(
+      baseUrl: (map['baseUrl'] as String?) ?? 'https://openrouter.ai/api/v1',
+      apiKey: (map['apiKey'] as String?) ?? '',
+      textModel: (map['textModel'] as String?) ?? 'deepseek/deepseek-chat',
+      visionModel: (map['visionModel'] as String?) ?? 'google/gemini-2.5-flash',
+      visionRouting: (map['visionRouting'] as String?) ?? 'hybrid',
+      actionMode: (map['actionMode'] as String?) ?? 'ask_ai',
+    );
+  }
+
+  final String baseUrl;
+  final String apiKey;
+  final String textModel;
+  final String visionModel;
+  final String visionRouting; // 'hybrid' | 'always_vision' | 'text_only'
+  final String actionMode; // 'copy' | 'ask_ai' | 'auto_answer'
+
+  Map<String, dynamic> toMap() => {
+        'baseUrl': baseUrl,
+        'apiKey': apiKey,
+        'textModel': textModel,
+        'visionModel': visionModel,
+        'visionRouting': visionRouting,
+        'actionMode': actionMode,
+      };
+
+  AiSettingsModel copyWith({
+    String? baseUrl,
+    String? apiKey,
+    String? textModel,
+    String? visionModel,
+    String? visionRouting,
+    String? actionMode,
+  }) {
+    return AiSettingsModel(
+      baseUrl: baseUrl ?? this.baseUrl,
+      apiKey: apiKey ?? this.apiKey,
+      textModel: textModel ?? this.textModel,
+      visionModel: visionModel ?? this.visionModel,
+      visionRouting: visionRouting ?? this.visionRouting,
+      actionMode: actionMode ?? this.actionMode,
     );
   }
 }
@@ -62,6 +145,8 @@ class CaptureRecord {
     required this.rawText,
     required this.flagSecureBlocked,
     required this.copied,
+    this.aiAnswer = '',
+    this.autoActionStatus = '',
   });
 
   factory CaptureRecord.fromJsonString(String jsonStr) {
@@ -86,6 +171,8 @@ class CaptureRecord {
       rawText: (map['rawText'] as String?) ?? '',
       flagSecureBlocked: map['flagSecureBlocked'] == true,
       copied: map['copied'] == true,
+      aiAnswer: (map['aiAnswer'] as String?) ?? '',
+      autoActionStatus: (map['autoActionStatus'] as String?) ?? '',
     );
   }
 
@@ -109,4 +196,6 @@ class CaptureRecord {
   final String rawText;
   final bool flagSecureBlocked;
   final bool copied;
+  final String aiAnswer;
+  final String autoActionStatus;
 }

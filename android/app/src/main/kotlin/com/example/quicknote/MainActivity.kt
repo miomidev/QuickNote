@@ -15,6 +15,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -29,6 +30,7 @@ class MainActivity : FlutterActivity() {
     private var pendingProjectionResult: MethodChannel.Result? = null
     private var pendingOverlayResult: MethodChannel.Result? = null
     private var pendingNotificationResult: MethodChannel.Result? = null
+    private val bgExecutor = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -69,6 +71,13 @@ class MainActivity : FlutterActivity() {
                             @Suppress("DEPRECATION")
                             startActivityForResult(intent, REQ_OVERLAY_PERMISSION)
                         }
+                    }
+                    "requestAccessibilityPermission" -> {
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        startActivity(intent)
+                        result.success(true)
                     }
                     "requestNotificationPermission" -> {
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -128,6 +137,35 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "getAiConfig" -> {
+                        result.success(AiConfigStore.load(this).toMap())
+                    }
+                    "saveAiConfig" -> {
+                        val args = call.arguments as? Map<*, *>
+                        if (args != null) {
+                            AiConfigStore.save(this, args)
+                            if (FloatingOverlayService.isRunning) {
+                                val intent = Intent(this, FloatingOverlayService::class.java).apply {
+                                    action = FloatingOverlayService.ACTION_REFRESH_AI_CONFIG
+                                }
+                                startService(intent)
+                            }
+                        }
+                        result.success(true)
+                    }
+                    "testAiConnection" -> {
+                        val args = call.arguments as? Map<*, *>
+                        if (args != null) {
+                            AiConfigStore.save(this, args)
+                        }
+                        val cfg = AiConfigStore.load(this)
+                        bgExecutor.execute {
+                            val (ok, msg) = AiSolverClient.testConnection(cfg)
+                            runOnUiThread {
+                                result.success(mapOf("success" to ok, "message" to msg))
+                            }
+                        }
+                    }
                     "getHistory" -> {
                         result.success(CaptureHistoryStore.getRecordsJson(this))
                     }
@@ -150,12 +188,16 @@ class MainActivity : FlutterActivity() {
             true
         }
 
+        val aiCfg = AiConfigStore.load(this)
         return mapOf(
             "overlayGranted" to Settings.canDrawOverlays(this),
+            "accessibilityGranted" to QuickNoteAccessibilityService.isEnabled(this),
             "notificationGranted" to notificationGranted,
             "mediaProjectionReady" to FloatingOverlayService.hasMediaProjection,
             "serviceRunning" to FloatingOverlayService.isRunning,
-            "mode" to FloatingOverlayService.currentMode
+            "mode" to FloatingOverlayService.currentMode,
+            "actionMode" to aiCfg.actionMode,
+            "apiKeyConfigured" to aiCfg.apiKey.isNotBlank()
         )
     }
 
@@ -197,5 +239,10 @@ class MainActivity : FlutterActivity() {
             pendingNotificationResult?.success(granted)
             pendingNotificationResult = null
         }
+    }
+
+    override fun onDestroy() {
+        bgExecutor.shutdownNow()
+        super.onDestroy()
     }
 }
