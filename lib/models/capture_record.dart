@@ -69,6 +69,11 @@ class OverlayStatus {
 }
 
 class AiSettingsModel {
+  static const String defaultSystemPrompt =
+      'Kamu adalah asisten akademik berbahasa Indonesia yang teliti. '
+      'Analisis setiap soal secara objektif berdasarkan fakta, rumus, atau konteks bacaan yang tersedia. '
+      'Untuk soal uraian, tulis jawaban langsung pada intinya tanpa kalimat pembuka.';
+
   const AiSettingsModel({
     required this.baseUrl,
     required this.apiKey,
@@ -76,6 +81,8 @@ class AiSettingsModel {
     required this.visionModel,
     required this.visionRouting,
     required this.actionMode,
+    this.systemPrompt = defaultSystemPrompt,
+    this.reasoningEffort = 'medium',
   });
 
   factory AiSettingsModel.defaults() => const AiSettingsModel(
@@ -85,9 +92,14 @@ class AiSettingsModel {
         visionModel: 'google/gemini-2.5-flash',
         visionRouting: 'hybrid',
         actionMode: 'ask_ai',
+        systemPrompt: defaultSystemPrompt,
+        reasoningEffort: 'medium',
       );
 
   factory AiSettingsModel.fromMap(Map<dynamic, dynamic> map) {
+    final rawPrompt = (map['systemPrompt'] as String?)?.trim() ?? '';
+    final rawEffort = (map['reasoningEffort'] as String?)?.trim().toLowerCase() ?? 'medium';
+    final normalizedEffort = (rawEffort == 'low' || rawEffort == 'high') ? rawEffort : 'medium';
     return AiSettingsModel(
       baseUrl: (map['baseUrl'] as String?) ?? 'https://openrouter.ai/api/v1',
       apiKey: (map['apiKey'] as String?) ?? '',
@@ -95,6 +107,8 @@ class AiSettingsModel {
       visionModel: (map['visionModel'] as String?) ?? 'google/gemini-2.5-flash',
       visionRouting: (map['visionRouting'] as String?) ?? 'hybrid',
       actionMode: (map['actionMode'] as String?) ?? 'ask_ai',
+      systemPrompt: rawPrompt.isEmpty ? defaultSystemPrompt : rawPrompt,
+      reasoningEffort: normalizedEffort,
     );
   }
 
@@ -104,6 +118,8 @@ class AiSettingsModel {
   final String visionModel;
   final String visionRouting; // 'hybrid' | 'always_vision' | 'text_only'
   final String actionMode; // 'copy' | 'ask_ai' | 'auto_answer'
+  final String systemPrompt;
+  final String reasoningEffort; // 'low' | 'medium' | 'high'
 
   Map<String, dynamic> toMap() => {
         'baseUrl': baseUrl,
@@ -112,6 +128,8 @@ class AiSettingsModel {
         'visionModel': visionModel,
         'visionRouting': visionRouting,
         'actionMode': actionMode,
+        'systemPrompt': systemPrompt,
+        'reasoningEffort': reasoningEffort,
       };
 
   AiSettingsModel copyWith({
@@ -121,6 +139,8 @@ class AiSettingsModel {
     String? visionModel,
     String? visionRouting,
     String? actionMode,
+    String? systemPrompt,
+    String? reasoningEffort,
   }) {
     return AiSettingsModel(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -129,8 +149,48 @@ class AiSettingsModel {
       visionModel: visionModel ?? this.visionModel,
       visionRouting: visionRouting ?? this.visionRouting,
       actionMode: actionMode ?? this.actionMode,
+      systemPrompt: systemPrompt ?? this.systemPrompt,
+      reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     );
   }
+}
+
+class SessionCacheStatus {
+  const SessionCacheStatus({
+    required this.hasActiveSession,
+    required this.sessionId,
+    required this.turnCount,
+    required this.remainingMinutes,
+    required this.cachedTokens,
+    required this.promptTokens,
+  });
+
+  factory SessionCacheStatus.empty() => const SessionCacheStatus(
+        hasActiveSession: false,
+        sessionId: '',
+        turnCount: 0,
+        remainingMinutes: 0,
+        cachedTokens: 0,
+        promptTokens: 0,
+      );
+
+  factory SessionCacheStatus.fromMap(Map<dynamic, dynamic> map) {
+    return SessionCacheStatus(
+      hasActiveSession: map['hasActiveSession'] == true,
+      sessionId: (map['sessionId'] as String?) ?? '',
+      turnCount: (map['turnCount'] as num?)?.toInt() ?? 0,
+      remainingMinutes: (map['remainingMinutes'] as num?)?.toInt() ?? 0,
+      cachedTokens: (map['cachedTokens'] as num?)?.toInt() ?? 0,
+      promptTokens: (map['promptTokens'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final bool hasActiveSession;
+  final String sessionId;
+  final int turnCount;
+  final int remainingMinutes;
+  final int cachedTokens;
+  final int promptTokens;
 }
 
 class CaptureRecord {
@@ -146,6 +206,9 @@ class CaptureRecord {
     required this.flagSecureBlocked,
     required this.copied,
     this.aiAnswer = '',
+    this.aiReasoning = '',
+    this.cachedTokens = 0,
+    this.promptTokens = 0,
     this.autoActionStatus = '',
   });
 
@@ -172,6 +235,9 @@ class CaptureRecord {
       flagSecureBlocked: map['flagSecureBlocked'] == true,
       copied: map['copied'] == true,
       aiAnswer: (map['aiAnswer'] as String?) ?? '',
+      aiReasoning: (map['aiReasoning'] as String?) ?? '',
+      cachedTokens: (map['cachedTokens'] as num?)?.toInt() ?? 0,
+      promptTokens: (map['promptTokens'] as num?)?.toInt() ?? 0,
       autoActionStatus: (map['autoActionStatus'] as String?) ?? '',
     );
   }
@@ -197,5 +263,8 @@ class CaptureRecord {
   final bool flagSecureBlocked;
   final bool copied;
   final String aiAnswer;
+  final String aiReasoning;
+  final int cachedTokens;
+  final int promptTokens;
   final String autoActionStatus;
 }

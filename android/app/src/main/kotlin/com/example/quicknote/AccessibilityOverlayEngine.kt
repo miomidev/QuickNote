@@ -757,22 +757,25 @@ object AccessibilityOverlayEngine {
             } else {
                 updateStatus(service, "$displayAnswerSummary (soal disalin)", isError = false)
             }
-            persistAndEmitRecord(
-                context = service,
-                detectedType = extracted.detectedType,
-                question = extracted.question,
-                options = extracted.options,
-                formattedText = extracted.formattedText,
-                rawText = extracted.rawText,
-                flagSecureBlocked = false,
-                copied = true,
-                aiAnswer = if (isPgAnswer) {
-                    "${aiResult.answerOption}: ${aiResult.explanation}"
-                } else {
-                    aiResult.essayAnswer
-                },
-                autoActionStatus = "Tanya AI selesai"
-            )
+                persistAndEmitRecord(
+                    context = service,
+                    detectedType = extracted.detectedType,
+                    question = extracted.question,
+                    options = extracted.options,
+                    formattedText = extracted.formattedText,
+                    rawText = extracted.rawText,
+                    flagSecureBlocked = false,
+                    copied = true,
+                    aiAnswer = if (isPgAnswer) {
+                        "${aiResult.answerOption}: ${aiResult.explanation}"
+                    } else {
+                        aiResult.essayAnswer
+                    },
+                    aiReasoning = aiResult.reasoning,
+                    cachedTokens = aiResult.cachedTokens,
+                    promptTokens = aiResult.promptTokens,
+                    autoActionStatus = "Tanya AI selesai"
+                )
         }
     }
 
@@ -786,7 +789,29 @@ object AccessibilityOverlayEngine {
         mainHandler.postDelayed({
             if (!service.canInteractWithCurrentApp()) {
                 setOverlayHiddenForCapture(hidden = false)
-                if (fromPipeline) isPipelineBusy.set(false)
+                if (fromPipeline) {
+                    isPipelineBusy.set(false)
+                    val isPgAns = aiResult.questionType == "pg" && aiResult.answerOption.isNotEmpty()
+                    persistAndEmitRecord(
+                        context = service,
+                        detectedType = extracted.detectedType,
+                        question = extracted.question,
+                        options = extracted.options,
+                        formattedText = extracted.formattedText,
+                        rawText = extracted.rawText,
+                        flagSecureBlocked = false,
+                        copied = true,
+                        aiAnswer = if (isPgAns) {
+                            "${aiResult.answerOption}: ${aiResult.explanation}"
+                        } else {
+                            aiResult.essayAnswer
+                        },
+                        aiReasoning = aiResult.reasoning,
+                        cachedTokens = aiResult.cachedTokens,
+                        promptTokens = aiResult.promptTokens,
+                        autoActionStatus = "Jawaban siap (ketuk manual)"
+                    )
+                }
                 updateStatus(service, "Buka halaman soal terlebih dahulu", isError = true)
                 return@postDelayed
             }
@@ -826,6 +851,9 @@ object AccessibilityOverlayEngine {
                             flagSecureBlocked = false,
                             copied = true,
                             aiAnswer = "$letter: ${aiResult.explanation}",
+                            aiReasoning = aiResult.reasoning,
+                            cachedTokens = aiResult.cachedTokens,
+                            promptTokens = aiResult.promptTokens,
                             autoActionStatus = msg
                         )
                     }, 90L)
@@ -879,12 +907,32 @@ object AccessibilityOverlayEngine {
                                                         flagSecureBlocked = false,
                                                         copied = true,
                                                         aiAnswer = "$letter: ${aiResult.explanation}",
+                                                        aiReasoning = aiResult.reasoning,
+                                                        cachedTokens = aiResult.cachedTokens,
+                                                        promptTokens = aiResult.promptTokens,
                                                         autoActionStatus = msg
                                                     )
                                                 }
                                             } else {
                                                 setOverlayHiddenForCapture(hidden = false)
-                                                if (fromPipeline) isPipelineBusy.set(false)
+                                                if (fromPipeline) {
+                                                    isPipelineBusy.set(false)
+                                                    persistAndEmitRecord(
+                                                        context = service,
+                                                        detectedType = extracted.detectedType,
+                                                        question = extracted.question,
+                                                        options = extracted.options,
+                                                        formattedText = extracted.formattedText,
+                                                        rawText = extracted.rawText,
+                                                        flagSecureBlocked = false,
+                                                        copied = true,
+                                                        aiAnswer = "$letter: ${aiResult.explanation}",
+                                                        aiReasoning = aiResult.reasoning,
+                                                        cachedTokens = aiResult.cachedTokens,
+                                                        promptTokens = aiResult.promptTokens,
+                                                        autoActionStatus = "Jawaban: $letter (ketuk manual)"
+                                                    )
+                                                }
                                                 updateStatus(service, "Jawaban: $letter (ketuk manual)", isError = true)
                                             }
                                         }
@@ -916,7 +964,24 @@ object AccessibilityOverlayEngine {
             }
 
             setOverlayHiddenForCapture(hidden = false)
-            if (fromPipeline) isPipelineBusy.set(false)
+            if (fromPipeline) {
+                isPipelineBusy.set(false)
+                persistAndEmitRecord(
+                    context = service,
+                    detectedType = extracted.detectedType,
+                    question = extracted.question,
+                    options = extracted.options,
+                    formattedText = extracted.formattedText,
+                    rawText = extracted.rawText,
+                    flagSecureBlocked = false,
+                    copied = true,
+                    aiAnswer = "$letter: ${aiResult.explanation}",
+                    aiReasoning = aiResult.reasoning,
+                    cachedTokens = aiResult.cachedTokens,
+                    promptTokens = aiResult.promptTokens,
+                    autoActionStatus = "Jawaban: $letter (ketuk manual)"
+                )
+            }
             updateStatus(service, "Jawaban: $letter (ketuk manual opsi $letter)", isError = false)
         } else {
             val answer = aiResult.essayAnswer.trim()
@@ -941,6 +1006,9 @@ object AccessibilityOverlayEngine {
                     flagSecureBlocked = false,
                     copied = true,
                     aiAnswer = answer,
+                    aiReasoning = aiResult.reasoning,
+                    cachedTokens = aiResult.cachedTokens,
+                    promptTokens = aiResult.promptTokens,
                     autoActionStatus = msg
                 )
             }
@@ -962,7 +1030,10 @@ object AccessibilityOverlayEngine {
         flagSecureBlocked: Boolean,
         copied: Boolean,
         aiAnswer: String,
-        autoActionStatus: String
+        autoActionStatus: String,
+        aiReasoning: String = "",
+        cachedTokens: Int = 0,
+        promptTokens: Int = 0
     ) {
         val now = System.currentTimeMillis()
         val json = JSONObject().apply {
@@ -977,6 +1048,9 @@ object AccessibilityOverlayEngine {
             put("flagSecureBlocked", flagSecureBlocked)
             put("copied", copied)
             put("aiAnswer", aiAnswer)
+            put("aiReasoning", aiReasoning)
+            put("cachedTokens", cachedTokens)
+            put("promptTokens", promptTokens)
             put("autoActionStatus", autoActionStatus)
         }
         CaptureHistoryStore.saveRecord(context, json)
@@ -988,7 +1062,8 @@ object AccessibilityOverlayEngine {
                 "isRunning" to isOverlayVisible,
                 "hasMediaProjection" to true,
                 "mode" to currentMode,
-                "actionMode" to currentActionMode
+                "actionMode" to currentActionMode,
+                "sessionCache" to AiSessionCache.getStatusMap()
             )
         )
     }

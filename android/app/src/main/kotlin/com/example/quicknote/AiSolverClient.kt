@@ -16,8 +16,11 @@ data class AiSolveResult(
     val answerOption: String,     // "A".."E" or ""
     val essayAnswer: String,
     val explanation: String,
+    val reasoning: String,
     val usedModel: String,
     val usedVision: Boolean,
+    val cachedTokens: Int = 0,
+    val promptTokens: Int = 0,
     val errorMessage: String = ""
 )
 
@@ -52,7 +55,7 @@ object AiSolverClient {
 
     fun testConnection(config: AiConfig): Pair<Boolean, String> {
         if (config.apiKey.isBlank()) {
-            return false to "API Key masih kosong"
+            return false to "Kunci API masih kosong"
         }
         val model = config.textModel.ifBlank { config.visionModel }
         if (model.isBlank()) {
@@ -84,7 +87,7 @@ object AiSolverClient {
                 .trim()
             true to "Terhubung ke $model (${content.take(24)})"
         } catch (e: Exception) {
-            false to (e.message ?: "Koneksi gagal")
+            false to (e.message ?: "Sambungan gagal")
         }
     }
 
@@ -102,9 +105,10 @@ object AiSolverClient {
                 answerOption = "",
                 essayAnswer = "",
                 explanation = "",
+                reasoning = "",
                 usedModel = "",
                 usedVision = false,
-                errorMessage = "API Key belum diisi di tab Pengaturan AI"
+                errorMessage = "Kunci API belum diisi di halaman Setelan"
             )
         }
 
@@ -112,7 +116,6 @@ object AiSolverClient {
             "always_vision" -> config.visionModel.isNotBlank() && frameBase64Jpegs.isNotEmpty()
             "text_only" -> false
             else -> {
-                // Hybrid: use vision when image/diagram detected OR OCR text is too empty/incomplete
                 val textTooSparse = extracted.question.length < 12 && extracted.options.isEmpty()
                 (hasVisualDiagram || textTooSparse) &&
                     config.visionModel.isNotBlank() &&
@@ -133,46 +136,67 @@ object AiSolverClient {
                 answerOption = "",
                 essayAnswer = "",
                 explanation = "",
+                reasoning = "",
                 usedModel = "",
                 usedVision = shouldUseVision,
-                errorMessage = "Model AI belum dikonfigurasi"
+                errorMessage = "Model belum dikonfigurasi"
             )
         }
 
-        val forcedTypeHint = when (requestedMode.lowercase()) {
-            "pg" -> "Soal ini adalah Pilihan Ganda (pilih tepat satu huruf A, B, C, D, atau E)."
-            "essay" -> "Soal ini adalah Essay/Uraian (berikan jawaban uraian yang siap diisi ke kolom jawaban)."
-            else -> if (extracted.options.size >= 2) {
-                "Soal ini terdeteksi Pilihan Ganda (pilih tepat satu huruf dari opsi yang tersedia: A, B, C, D, atau E)."
-            } else {
-                "Tentukan apakah soal ini Pilihan Ganda (A-E) atau Essay/Uraian berdasarkan isi soal."
-            }
+        val effort = when (config.reasoningEffort.lowercase()) {
+            "low" -> "low"
+            "high" -> "high"
+            else -> "medium"
         }
 
+        // Static byte-identical system prompt across the 30-minute session maximizes KV-cache hits.
+        val customDirective = config.systemPrompt.trim().ifEmpty { AiConfigStore.DEFAULT_SYSTEM_PROMPT }
         val systemPrompt = """
-Kamu adalah asisten penyelesai soal ujian akademik berbahasa Indonesia yang sangat teliti dan akurat.
-Analisis soal (beserta gambar/grafik/rumus jika dilampirkan) lalu jawab HANYA dalam format JSON valid tanpa teks tambahan di luar JSON:
+$customDirective
+
+Kontrak keluaran wajib (balas HANYA dalam JSON valid tanpa teks di luar kurung kurawal):
 {
   "question_type": "pg" atau "essay",
   "answer_option": "A" atau "B" atau "C" atau "D" atau "E" (kosongkan "" jika essay),
-  "essay_answer": "jawaban uraian langsung siap tempel tanpa kalimat pembuka (kosongkan \"\" jika pg)",
-  "short_explanation": "penjelasan singkat 1-2 kalimat mengapa jawaban tersebut benar"
+  "essay_answer": "jawaban uraian siap tempel tanpa kalimat pembuka (kosongkan "" jika pg)",
+  "reasoning": "langkah penalaran analisis soal secara jelas dalam Bahasa Indonesia",
+  "short_explanation": "ringkasan 1 kalimat inti jawaban"
 }
 """.trimIndent()
 
+        val forcedTypeHint = when (requestedMode.lowercase()) {
+            "pg" -> "Tipe soal: Pilihan Ganda (pilih satu huruf A sampai E)."
+            "essay" -> "Tipe soal: Uraian/Essay."
+            else -> if (extracted.options.size >= 2) {
+                "Tipe soal: Pilihan Ganda (pilih satu huruf dari opsi A sampai E)."
+            } else {
+                "Tentukan apakah soal Pilihan Ganda atau Uraian dari isi soal."
+            }
+        }
+
+        val reasoningDepthHint = when (effort) {
+            "low" -> "Kedalaman penalaran: ringkas (1-2 langkah inti saja, hemat token)."
+            "high" -> "Kedalaman penalaran: mendalam (jabarkan langkah analisis, rumus/logika, dan verifikasi pengecoh)."
+            else -> "Kedalaman penalaran: sedang (jabarkan 2-4 langkah penalaran yang jelas dan terstruktur)."
+        }
+
         val textPrompt = buildString {
             appendLine(forcedTypeHint)
+            appendLine(reasoningDepthHint)
             if (extracted.formattedText.isNotBlank()) {
                 appendLine()
-                appendLine("Hasil pembacaan teks soal:")
+                appendLine("Soal saat ini:")
                 appendLine(extracted.formattedText)
             } else {
-                appendLine("Baca seluruh soal dan opsi langsung dari gambar tangkapan layar terlampir.")
+                appendLine("Baca soal beserta opsi langsung dari tangkapan gambar terlampir.")
             }
         }.trim()
 
+        val endpoint = buildChatCompletionsUrl(config.baseUrl)
+        val modelSignature = "${endpoint}|${chosenModel}|${customDirective.hashCode()}"
+        val (sessionId, cachedTurns) = AiSessionCache.prepareSession(modelSignature)
+
         return try {
-            val endpoint = buildChatCompletionsUrl(config.baseUrl)
             val messages = JSONArray().apply {
                 put(
                     JSONObject().apply {
@@ -180,6 +204,8 @@ Analisis soal (beserta gambar/grafik/rumus jika dilampirkan) lalu jawab HANYA da
                         put("content", systemPrompt)
                     }
                 )
+                AiSessionCache.appendCachedTurnsToMessages(this, cachedTurns)
+
                 if (shouldUseVision && frameBase64Jpegs.isNotEmpty()) {
                     val contentParts = JSONArray().apply {
                         put(
@@ -218,27 +244,74 @@ Analisis soal (beserta gambar/grafik/rumus jika dilampirkan) lalu jawab HANYA da
                 }
             }
 
-            val payload = JSONObject().apply {
+            val maxTokens = when (effort) {
+                "low" -> 650
+                "high" -> 2400
+                else -> 1250
+            }
+
+            val basePayload = JSONObject().apply {
                 put("model", chosenModel)
                 put("messages", messages)
                 put("temperature", 0.1)
-                put("max_tokens", 900)
+                put("max_tokens", maxTokens)
+                // Sticky user/session identifier aids upstream router affinity for KV-cache hits.
+                put("user", sessionId)
             }
 
-            val rawHttp = postJson(endpoint, config.apiKey, payload.toString(), timeoutMs = 45000)
+            val rawHttp = executeWithReasoningEffort(
+                endpoint = endpoint,
+                apiKey = config.apiKey,
+                sessionId = sessionId,
+                basePayload = basePayload,
+                chosenModel = chosenModel,
+                effort = effort
+            )
+
             val root = JSONObject(rawHttp)
-            val rawContent = root.getJSONArray("choices")
+            val usageObj = root.optJSONObject("usage")
+            val promptTokens = usageObj?.optInt("prompt_tokens", 0) ?: 0
+            val cachedTokens = extractCachedTokenCount(usageObj)
+
+            val messageObj = root.getJSONArray("choices")
                 .getJSONObject(0)
                 .getJSONObject("message")
-                .optString("content", "")
-                .trim()
+            val rawContent = messageObj.optString("content", "").trim()
+            val apiNativeReasoning = extractNativeReasoningField(messageObj)
 
-            parseAiContent(
+            val parsed = parseAiContent(
                 rawContent = rawContent,
+                apiNativeReasoning = apiNativeReasoning,
                 defaultPg = extracted.options.size >= 2 && !requestedMode.equals("essay", true),
                 usedModel = chosenModel,
-                usedVision = shouldUseVision
+                usedVision = shouldUseVision,
+                cachedTokens = cachedTokens,
+                promptTokens = promptTokens
             )
+
+            if (parsed.success) {
+                val compactUser = if (shouldUseVision && extracted.formattedText.isBlank()) {
+                    "$forcedTypeHint\n[Soal bergambar sebelumnya]"
+                } else {
+                    textPrompt
+                }
+                val compactAssistant = JSONObject().apply {
+                    put("question_type", parsed.questionType)
+                    put("answer_option", parsed.answerOption)
+                    put("essay_answer", parsed.essayAnswer)
+                    put("short_explanation", parsed.explanation)
+                }.toString()
+
+                AiSessionCache.recordCompletedTurn(
+                    expectedSessionId = sessionId,
+                    compactUserText = compactUser,
+                    compactAssistantJson = compactAssistant,
+                    promptTokens = promptTokens,
+                    cachedTokens = cachedTokens
+                )
+            }
+
+            parsed
         } catch (e: Exception) {
             AiSolveResult(
                 success = false,
@@ -246,26 +319,101 @@ Analisis soal (beserta gambar/grafik/rumus jika dilampirkan) lalu jawab HANYA da
                 answerOption = "",
                 essayAnswer = "",
                 explanation = "",
+                reasoning = "",
                 usedModel = chosenModel,
                 usedVision = shouldUseVision,
-                errorMessage = e.message ?: "Gagal memanggil AI API"
+                errorMessage = e.message ?: "Gagal memanggil API model"
             )
         }
     }
 
+    private fun executeWithReasoningEffort(
+        endpoint: String,
+        apiKey: String,
+        sessionId: String,
+        basePayload: JSONObject,
+        chosenModel: String,
+        effort: String
+    ): String {
+        val isOpenRouter = endpoint.contains("openrouter.ai", ignoreCase = true)
+        val looksLikeReasoningModel = Regex(
+            """(?:reasoner|\br1\b|thinking|\bo1\b|\bo3\b|\bo4\b|qwq|gemini-2\.5)""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(chosenModel)
+
+        val payloadWithEffort = JSONObject(basePayload.toString())
+        var attachedReasoningParam = false
+        if (isOpenRouter) {
+            payloadWithEffort.put(
+                "reasoning",
+                JSONObject().apply { put("effort", effort) }
+            )
+            attachedReasoningParam = true
+        } else if (looksLikeReasoningModel) {
+            payloadWithEffort.put("reasoning_effort", effort)
+            attachedReasoningParam = true
+        }
+
+        return try {
+            postJson(
+                endpoint = endpoint,
+                apiKey = apiKey,
+                jsonBody = payloadWithEffort.toString(),
+                timeoutMs = 55000,
+                sessionId = sessionId
+            )
+        } catch (e: IllegalStateException) {
+            val msg = e.message ?: ""
+            // Fallback cleanly if a strict proxy rejects reasoning / reasoning_effort on a plain model.
+            if (attachedReasoningParam && msg.startsWith("HTTP 400", ignoreCase = true)) {
+                postJson(
+                    endpoint = endpoint,
+                    apiKey = apiKey,
+                    jsonBody = basePayload.toString(),
+                    timeoutMs = 55000,
+                    sessionId = sessionId
+                )
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun extractCachedTokenCount(usage: JSONObject?): Int {
+        if (usage == null) return 0
+        // DeepSeek native field: prompt_cache_hit_tokens; OpenAI/OpenRouter field: prompt_tokens_details.cached_tokens
+        val directHit = usage.optInt("prompt_cache_hit_tokens", 0)
+        if (directHit > 0) return directHit
+        val details = usage.optJSONObject("prompt_tokens_details")
+        return details?.optInt("cached_tokens", 0) ?: 0
+    }
+
+    private fun extractNativeReasoningField(messageObj: JSONObject): String {
+        val rContent = messageObj.optString("reasoning_content", "").trim()
+        if (rContent.isNotEmpty() && rContent != "null") return rContent
+        val rDirect = messageObj.optString("reasoning", "").trim()
+        if (rDirect.isNotEmpty() && rDirect != "null") return rDirect
+        return ""
+    }
+
     private fun parseAiContent(
         rawContent: String,
+        apiNativeReasoning: String,
         defaultPg: Boolean,
         usedModel: String,
-        usedVision: Boolean
+        usedVision: Boolean,
+        cachedTokens: Int,
+        promptTokens: Int
     ): AiSolveResult {
-        // Strip <think>...</think> blocks if user chooses deepseek-reasoner / R1
-        val withoutThink = rawContent.replace(
-            Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE),
-            ""
-        ).trim()
+        val thinkRegex = Regex("""<think>([\s\S]*?)</think>""", RegexOption.IGNORE_CASE)
+        val extractedThinkBlocks = thinkRegex.findAll(rawContent)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
+        val withoutThink = rawContent.replace(thinkRegex, "").trim()
 
-        // Extract JSON object substring
+        val nativeThought = apiNativeReasoning.ifEmpty { extractedThinkBlocks }
+
         val firstBrace = withoutThink.indexOf('{')
         val lastBrace = withoutThink.lastIndexOf('}')
         if (firstBrace >= 0 && lastBrace > firstBrace) {
@@ -276,38 +424,54 @@ Analisis soal (beserta gambar/grafik/rumus jika dilampirkan) lalu jawab HANYA da
                 val optRaw = obj.optString("answer_option", "").trim().uppercase()
                 val validOpt = Regex("""^[A-E]""").find(optRaw)?.value ?: ""
                 val essayAns = obj.optString("essay_answer", "").trim()
-                val explanation = obj.optString("short_explanation", "").trim()
+                val jsonReasoning = obj.optString("reasoning", "").trim()
+                val shortExp = obj.optString("short_explanation", "").trim()
 
+                val combinedReasoning = when {
+                    nativeThought.isNotEmpty() && jsonReasoning.isNotEmpty() &&
+                        !nativeThought.contains(jsonReasoning.take(30)) -> "$jsonReasoning\n\nProses berpikir model:\n$nativeThought"
+                    nativeThought.isNotEmpty() -> nativeThought
+                    jsonReasoning.isNotEmpty() -> jsonReasoning
+                    else -> shortExp
+                }
+                val finalExplanation = shortExp.ifEmpty { jsonReasoning.lines().firstOrNull()?.trim() ?: "" }
                 val finalType = if (validOpt.isNotEmpty() && qTypeRaw != "essay") "pg" else "essay"
+
                 return AiSolveResult(
                     success = true,
                     questionType = finalType,
                     answerOption = validOpt,
-                    essayAnswer = if (finalType == "essay" && essayAns.isEmpty()) explanation else essayAns,
-                    explanation = explanation,
+                    essayAnswer = if (finalType == "essay" && essayAns.isEmpty()) finalExplanation else essayAns,
+                    explanation = finalExplanation,
+                    reasoning = combinedReasoning,
                     usedModel = usedModel,
-                    usedVision = usedVision
+                    usedVision = usedVision,
+                    cachedTokens = cachedTokens,
+                    promptTokens = promptTokens
                 )
             } catch (_: Exception) {
-                // Fall through to regex fallback
+                // Fall through to plain-text parser
             }
         }
 
-        // Resilient plain-text fallback
         val optionMatch = Regex(
             """(?:jawaban|answer|opsi|pilihan)\s*[:=-]?\s*\**([A-E])\b""",
             RegexOption.IGNORE_CASE
         ).find(withoutThink) ?: Regex("""^\s*\**([A-E])[.)\s]""").find(withoutThink)
 
         return if (defaultPg && optionMatch != null) {
+            val fullReason = nativeThought.ifEmpty { withoutThink }
             AiSolveResult(
                 success = true,
                 questionType = "pg",
                 answerOption = optionMatch.groupValues[1].uppercase(),
                 essayAnswer = "",
-                explanation = withoutThink.take(260),
+                explanation = withoutThink.take(240),
+                reasoning = fullReason,
                 usedModel = usedModel,
-                usedVision = usedVision
+                usedVision = usedVision,
+                cachedTokens = cachedTokens,
+                promptTokens = promptTokens
             )
         } else {
             AiSolveResult(
@@ -316,9 +480,12 @@ Analisis soal (beserta gambar/grafik/rumus jika dilampirkan) lalu jawab HANYA da
                 answerOption = "",
                 essayAnswer = withoutThink,
                 explanation = "",
+                reasoning = nativeThought.ifEmpty { withoutThink },
                 usedModel = usedModel,
                 usedVision = usedVision,
-                errorMessage = if (withoutThink.isBlank()) "Respons AI kosong" else ""
+                cachedTokens = cachedTokens,
+                promptTokens = promptTokens,
+                errorMessage = if (withoutThink.isBlank()) "Respons model kosong" else ""
             )
         }
     }
@@ -327,7 +494,8 @@ Analisis soal (beserta gambar/grafik/rumus jika dilampirkan) lalu jawab HANYA da
         endpoint: String,
         apiKey: String,
         jsonBody: String,
-        timeoutMs: Int
+        timeoutMs: Int,
+        sessionId: String = ""
     ): String {
         val url = URL(endpoint)
         val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -339,8 +507,11 @@ Analisis soal (beserta gambar/grafik/rumus jika dilampirkan) lalu jawab HANYA da
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Authorization", "Bearer $apiKey")
-            setRequestProperty("HTTP-Referer", "https://quicknote.bimbelrbs.test")
-            setRequestProperty("X-Title", "QuickNote Security Simulator")
+            setRequestProperty("HTTP-Referer", "https://quicknote.app")
+            setRequestProperty("X-Title", "QuickNote")
+            if (sessionId.isNotEmpty()) {
+                setRequestProperty("X-Session-Id", sessionId)
+            }
         }
 
         try {

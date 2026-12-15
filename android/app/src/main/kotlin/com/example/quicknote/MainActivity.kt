@@ -123,6 +123,16 @@ class MainActivity : FlutterActivity() {
                         AccessibilityOverlayEngine.refreshTheme(this)
                         result.success(true)
                     }
+                    "getSessionCacheStatus" -> {
+                        result.success(AiSessionCache.getStatusMap())
+                    }
+                    "resetSessionCache" -> {
+                        AiSessionCache.resetSession()
+                        result.success(AiSessionCache.getStatusMap())
+                    }
+                    "getDefaultSystemPrompt" -> {
+                        result.success(AiConfigStore.DEFAULT_SYSTEM_PROMPT)
+                    }
                     else -> result.notImplemented()
                 }
             }

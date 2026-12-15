@@ -1,0 +1,158 @@
+name: QuickNote CI & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: quicknote-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-release:
+    name: Analyze, Test & Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+
+      - name: Install Dart dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze
+
+      - name: Run unit & widget tests
+        run: flutter test
+
+      - name: Prepare Android release signing keystore
+        if: github.event_name != 'pull_request'
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${{ runner.temp }}/quicknote-release.jks"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "using_persistent_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "Loaded persistent release keystore from GitHub Secrets."
+          else
+            TEMP_PASS=$(openssl rand -hex 16)
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -alias quicknote \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$TEMP_PASS" \
+              -keypass "$TEMP_PASS" \
+              -dname "CN=MiomiDev CI, OU=QuickNote, O=QuickNote, L=Bandung, ST=Jawa Barat, C=ID"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=quicknote" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "using_persistent_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::KEYSTORE_BASE64 secrets belum diatur di repository GitHub. Build ini memakai sertifikat rilis CI sementara (bukan kunci debug). Tambahkan 4 secrets agar update versi berikutnya tidak meminta uninstall terlebih dahulu."
+          fi
+
+      - name: Resolve version & tag metadata
+        if: github.event_name != 'pull_request'
+        id: meta
+        run: |
+          RAW_VER=$(grep '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | tr -d '\r')
+          VERSION_NAME="${RAW_VER%%+*}"
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME="1.0.0"
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="v${VERSION_NAME}-b${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android Release APK
+        if: github.event_name != 'pull_request'
+        run: |
+          flutter build apk --release \
+            --build-name="${{ steps.meta.outputs.version_name }}" \
+            --build-number="${{ github.run_number }}"
+
+      - name: Package & verify signed APK
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p dist
+          APK_OUT="dist/QuickNote-${{ steps.meta.outputs.release_tag }}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$APK_OUT"
+
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "apksigner" | sort -V | tail -n1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$APK_OUT"
+          fi
+
+          sha256sum "$APK_OUT" > "${APK_OUT}.sha256"
+          ls -lh dist/
+
+      - name: Upload APK build artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickNote-${{ steps.meta.outputs.release_tag }}
+          path: dist/
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: QuickNote ${{ steps.meta.outputs.release_tag }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            dist/QuickNote-${{ steps.meta.outputs.release_tag }}.apk
+            dist/QuickNote-${{ steps.meta.outputs.release_tag }}.apk.sha256
+          body: |
+            ### QuickNote Rilis ${{ steps.meta.outputs.release_tag }}
+
+            **Syarat Perangkat:**
+            - Android 11 atau lebih baru (`minSdk 30`), arsitektur `arm64-v8a`, `armeabi-v7a`, atau `x86_64`.
+            - Unduh file `.apk` langsung melalui browser (Chrome / Files) agar tidak gagal akibat cache installer WhatsApp.
+            - Jika sebelumnya sudah terpasang QuickNote versi lama (`com.example.quicknote` atau build kunci berbeda), hapus terlebih dahulu aplikasi lama sebelum memasang APK ini.
+
+            **Cara Mengaktifkan:**
+            1. Pasang `QuickNote-${{ steps.meta.outputs.release_tag }}.apk`.
+            2. Buka QuickNote -> **Buka Izin** -> nyalakan layanan Aksesibilitas **QuickNote**.
+            3. Buka tab **Setelan** untuk mengisi kunci API, *System Prompt*, dan *Reasoning Effort* bila memakai mode Tanya AI / Isi Otomatis.

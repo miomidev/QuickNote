@@ -7,8 +7,10 @@ data class AiConfig(
     val apiKey: String,
     val textModel: String,
     val visionModel: String,
-    val visionRouting: String, // "hybrid" | "always_vision" | "text_only"
-    val actionMode: String     // "copy" | "ask_ai" | "auto_answer"
+    val visionRouting: String,   // "hybrid" | "always_vision" | "text_only"
+    val actionMode: String,      // "copy" | "ask_ai" | "auto_answer"
+    val systemPrompt: String,
+    val reasoningEffort: String  // "low" | "medium" | "high"
 ) {
     fun toMap(): Map<String, Any> = mapOf(
         "baseUrl" to baseUrl,
@@ -16,15 +18,23 @@ data class AiConfig(
         "textModel" to textModel,
         "visionModel" to visionModel,
         "visionRouting" to visionRouting,
-        "actionMode" to actionMode
+        "actionMode" to actionMode,
+        "systemPrompt" to systemPrompt,
+        "reasoningEffort" to reasoningEffort
     )
 }
 
 object AiConfigStore {
     private const val PREFS_NAME = "quicknote_ai_config"
 
+    const val DEFAULT_SYSTEM_PROMPT =
+        "Kamu adalah asisten akademik berbahasa Indonesia yang teliti. " +
+            "Analisis setiap soal secara objektif berdasarkan fakta, rumus, atau konteks bacaan yang tersedia. " +
+            "Untuk soal uraian, tulis jawaban langsung pada intinya tanpa kalimat pembuka."
+
     fun load(context: Context): AiConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedPrompt = prefs.getString("systemPrompt", null)
         return AiConfig(
             baseUrl = prefs.getString("baseUrl", "https://openrouter.ai/api/v1")
                 ?: "https://openrouter.ai/api/v1",
@@ -34,20 +44,46 @@ object AiConfigStore {
             visionModel = prefs.getString("visionModel", "google/gemini-2.5-flash")
                 ?: "google/gemini-2.5-flash",
             visionRouting = prefs.getString("visionRouting", "hybrid") ?: "hybrid",
-            actionMode = prefs.getString("actionMode", "ask_ai") ?: "ask_ai"
+            actionMode = prefs.getString("actionMode", "ask_ai") ?: "ask_ai",
+            systemPrompt = if (savedPrompt.isNullOrBlank()) DEFAULT_SYSTEM_PROMPT else savedPrompt,
+            reasoningEffort = prefs.getString("reasoningEffort", "medium") ?: "medium"
         )
     }
 
     fun save(context: Context, map: Map<*, *>) {
         val current = load(context)
+        val newPrompt = (map["systemPrompt"] as? String)?.trim()
+        val resolvedPrompt = when {
+            newPrompt == null -> current.systemPrompt
+            newPrompt.isEmpty() -> DEFAULT_SYSTEM_PROMPT
+            else -> newPrompt
+        }
+        val newTextModel = (map["textModel"] as? String)?.trim() ?: current.textModel
+        val newVisionModel = (map["visionModel"] as? String)?.trim() ?: current.visionModel
+        val newBaseUrl = (map["baseUrl"] as? String)?.trim() ?: current.baseUrl
+
+        // Reset cached prefix session when model, endpoint, or system prompt changes.
+        if (resolvedPrompt != current.systemPrompt ||
+            newTextModel != current.textModel ||
+            newVisionModel != current.visionModel ||
+            newBaseUrl != current.baseUrl
+        ) {
+            AiSessionCache.resetSession()
+        }
+
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().apply {
-            putString("baseUrl", (map["baseUrl"] as? String)?.trim() ?: current.baseUrl)
+            putString("baseUrl", newBaseUrl)
             putString("apiKey", (map["apiKey"] as? String)?.trim() ?: current.apiKey)
-            putString("textModel", (map["textModel"] as? String)?.trim() ?: current.textModel)
-            putString("visionModel", (map["visionModel"] as? String)?.trim() ?: current.visionModel)
+            putString("textModel", newTextModel)
+            putString("visionModel", newVisionModel)
             putString("visionRouting", (map["visionRouting"] as? String)?.trim() ?: current.visionRouting)
             putString("actionMode", (map["actionMode"] as? String)?.trim() ?: current.actionMode)
+            putString("systemPrompt", resolvedPrompt)
+            putString(
+                "reasoningEffort",
+                (map["reasoningEffort"] as? String)?.trim()?.lowercase() ?: current.reasoningEffort
+            )
         }.apply()
     }
 

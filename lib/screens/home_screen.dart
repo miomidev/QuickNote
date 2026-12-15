@@ -34,6 +34,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _selectedActionMode = 'ask_ai';
 
   List<CaptureRecord> _history = [];
+  SessionCacheStatus _sessionCache = SessionCacheStatus.empty();
+  final Set<String> _expandedReasoningIds = <String>{};
   bool _isLoadingInitial = true;
   String? _loadError;
   bool _isBusy = false;
@@ -43,7 +45,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final TextEditingController _apiKeyController = TextEditingController();
   final TextEditingController _textModelController = TextEditingController();
   final TextEditingController _visionModelController = TextEditingController();
+  final TextEditingController _systemPromptController = TextEditingController();
   String _visionRouting = 'hybrid';
+  String _reasoningEffort = 'medium';
   bool _obscureApiKey = true;
   bool _isTestingAi = false;
   String? _aiTestMessage;
@@ -114,6 +118,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
 
       if (type == 'capture_result') {
+        final rawSession = event['sessionCache'];
+        if (rawSession is Map) {
+          setState(() {
+            _sessionCache = SessionCacheStatus.fromMap(rawSession);
+          });
+        }
         final recordJson = event['record'] as String?;
         if (recordJson != null) {
           final record = CaptureRecord.fromJsonString(recordJson);
@@ -138,12 +148,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _apiKeyController.text = cfg.apiKey;
       _textModelController.text = cfg.textModel;
       _visionModelController.text = cfg.visionModel;
+      _systemPromptController.text = cfg.systemPrompt;
       _visionRouting = cfg.visionRouting;
+      _reasoningEffort = cfg.reasoningEffort;
       _selectedActionMode = cfg.actionMode;
     });
   }
 
   AiSettingsModel _collectCurrentAiSettings({String? overrideActionMode}) {
+    final rawPrompt = _systemPromptController.text.trim();
     return AiSettingsModel(
       baseUrl: _baseUrlController.text.trim(),
       apiKey: _apiKeyController.text.trim(),
@@ -151,7 +164,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       visionModel: _visionModelController.text.trim(),
       visionRouting: _visionRouting,
       actionMode: overrideActionMode ?? _selectedActionMode,
+      systemPrompt: rawPrompt.isEmpty ? AiSettingsModel.defaultSystemPrompt : rawPrompt,
+      reasoningEffort: _reasoningEffort,
     );
+  }
+
+  void _restoreDefaultSystemPrompt() {
+    setState(() {
+      _systemPromptController.text = AiSettingsModel.defaultSystemPrompt;
+    });
+    _showSnack('Instruksi sistem dikembalikan ke bawaan. Tekan Simpan Setelan untuk menerapkan.');
+  }
+
+  Future<void> _resetSessionCache() async {
+    final updated = await _bridge.resetSessionCache();
+    if (!mounted) return;
+    setState(() {
+      _sessionCache = updated;
+    });
+    _showSnack('Sesi cache 30 menit direset. Permintaan berikutnya memulai sesi baru.');
   }
 
   Future<void> _saveAiSettings() async {
@@ -197,12 +228,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final status = await _bridge.getStatus();
       final history = await _bridge.getHistory();
+      final sessionCache = await _bridge.getSessionCacheStatus();
       if (!mounted) return;
       setState(() {
         _status = status;
         _selectedMode = status.mode;
         _selectedActionMode = status.actionMode;
         _history = history;
+        _sessionCache = sessionCache;
         _loadError = null;
       });
     } catch (e) {
@@ -395,6 +428,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _apiKeyController.dispose();
     _textModelController.dispose();
     _visionModelController.dispose();
+    _systemPromptController.dispose();
     _rawOcrController.dispose();
     _questionController.dispose();
     _optionsController.dispose();
@@ -597,22 +631,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
             const SizedBox(width: 6),
-            Semantics(
-              button: true,
-              label: widget.isDarkMode
-                  ? 'Ganti ke tema kertas terang'
-                  : 'Ganti ke tema malam gelap',
-              child: IconButton(
-                tooltip: widget.isDarkMode
-                    ? 'Tema kertas terang'
-                    : 'Tema malam gelap',
-                onPressed: widget.onToggleTheme,
-                icon: Icon(
-                  widget.isDarkMode
-                      ? Icons.light_mode_outlined
-                      : Icons.dark_mode_outlined,
-                  size: 21,
-                ),
+            IconButton(
+              tooltip: widget.isDarkMode
+                  ? 'Tema kertas terang'
+                  : 'Tema malam gelap',
+              onPressed: widget.onToggleTheme,
+              icon: Icon(
+                widget.isDarkMode
+                    ? Icons.light_mode_outlined
+                    : Icons.dark_mode_outlined,
+                size: 21,
               ),
             ),
           ],
@@ -629,6 +657,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return RefreshIndicator(
       onRefresh: _refreshAll,
       child: ListView(
+        key: const Key('sheet_list'),
         padding: EdgeInsets.fromLTRB(20, 20, 20, bottomKeyboardPad),
         children: [
           _buildFocalAssistBar(context, needsApiKey: needsApiKey),
@@ -1108,76 +1137,76 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
-          child: Row(
+    return ListView.builder(
+      key: const Key('archive_list'),
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+      itemCount: _history.length + 1,
+      itemBuilder: (context, rawIndex) {
+        if (rawIndex == 0) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 10,
                   children: [
-                    Text(
-                      'Arsip Tangkapan',
-                      style: QuickNoteTheme.serifTitle(context, size: 20),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Arsip Tangkapan',
+                          style: QuickNoteTheme.serifTitle(context, size: 20),
+                        ),
+                        Text(
+                          '${_history.length} entri tersimpan di perangkat ini',
+                          style: TextStyle(fontSize: 12.5, color: p.inkSecondary),
+                        ),
+                      ],
                     ),
-                    Text(
-                      '${_history.length} entri tersimpan di perangkat ini',
-                      style: TextStyle(fontSize: 12.5, color: p.inkSecondary),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        await _bridge.clearHistory();
+                        await _loadHistory();
+                        _showSnack('Seluruh arsip tangkapan dihapus.');
+                      },
+                      icon: Icon(Icons.delete_outline, size: 18, color: p.errorInk),
+                      label: Text(
+                        'Kosongkan Arsip',
+                        style: TextStyle(
+                          color: p.errorInk,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
                   ],
                 ),
               ),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  await _bridge.clearHistory();
-                  await _loadHistory();
-                  _showSnack('Seluruh arsip tangkapan dihapus.');
-                },
-                icon: Icon(Icons.delete_outline, size: 18, color: p.errorInk),
-                label: Text(
-                  'Kosongkan Arsip',
-                  style: TextStyle(color: p.errorInk, fontWeight: FontWeight.w600),
-                ),
-              ),
+              const SizedBox(height: 14),
+              Divider(height: 1, thickness: 1, color: p.ruleHairline),
+              const SizedBox(height: 10),
             ],
-          ),
-        ),
-        Divider(height: 1, thickness: 1, color: p.ruleHairline),
-        Expanded(
-          child: isTwoColumn
-              ? GridView.builder(
-                  padding: const EdgeInsets.all(20),
-                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 480,
-                    mainAxisExtent: 265,
-                    crossAxisSpacing: 20,
-                    mainAxisSpacing: 16,
-                  ),
-                  itemCount: _history.length,
-                  itemBuilder: (context, index) => _buildArchiveEntry(
-                    context,
-                    index: index,
-                    item: _history[index],
-                    boxed: true,
-                  ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                  itemCount: _history.length,
-                  separatorBuilder: (_, _) =>
-                      Divider(height: 24, thickness: 1, color: p.ruleHairline),
-                  itemBuilder: (context, index) => _buildArchiveEntry(
-                    context,
-                    index: index,
-                    item: _history[index],
-                    boxed: false,
-                  ),
-                ),
-        ),
-      ],
+          );
+        }
+
+        final entryIndex = rawIndex - 1;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (entryIndex > 0)
+              Divider(height: 28, thickness: 1, color: p.ruleHairline),
+            _buildArchiveEntry(
+              context,
+              index: entryIndex,
+              item: _history[entryIndex],
+              isTwoColumn: isTwoColumn,
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -1185,7 +1214,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     BuildContext context, {
     required int index,
     required CaptureRecord item,
-    required bool boxed,
+    required bool isTwoColumn,
   }) {
     final p = QuickNotePalette.of(context);
     final isBlocked = item.flagSecureBlocked;
@@ -1193,154 +1222,283 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final timeLabel =
         '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
     final indexLabel = (index + 1).toString().padLeft(2, '0');
-    final cleanAnswer = _sanitizeDashes(item.aiAnswer);
+    final cleanAnswer = _sanitizeDashes(item.aiAnswer.trim());
+    final cleanReasoning = _sanitizeDashes(item.aiReasoning.trim());
+    final isReasoningExpanded = _expandedReasoningIds.contains(item.id);
+    final needsReasoningToggle =
+        cleanReasoning.length > 180 || '\n'.allMatches(cleanReasoning).length >= 3;
 
-    final content = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Text(
-              indexLabel,
-              style: QuickNoteTheme.serifTitle(context, size: 16),
-            ),
-            const SizedBox(width: 10),
+    Widget buildAnswerAndReasoningColumn() {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (cleanAnswer.isNotEmpty)
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(
-                color: isBlocked ? p.errorTint : p.well,
+                color: p.accentTint,
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(
-                  color: isBlocked ? p.errorInk : p.borderStrong,
-                  width: 1,
+                border: Border(
+                  left: BorderSide(color: p.accentText, width: 3),
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+              child: Text(
+                'Jawaban: $cleanAnswer',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.45,
+                  fontWeight: FontWeight.w600,
+                  color: p.accentOnTint,
+                ),
+              ),
+            ),
+          if (!isBlocked && cleanReasoning.isNotEmpty) ...[
+            if (cleanAnswer.isNotEmpty) const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: p.well,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: p.borderStrong, width: 1),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    isBlocked
-                        ? Icons.lock_outline
-                        : Icons.description_outlined,
-                    size: 13,
-                    color: isBlocked ? p.errorInk : p.inkPrimary,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        'Penalaran Model',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: p.inkPrimary,
+                        ),
+                      ),
+                      if (item.cachedTokens > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: p.readyTint,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: p.readyInk, width: 1),
+                          ),
+                          child: Text(
+                            'Cache hemat ${item.cachedTokens} token',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: p.readyInk,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                  const SizedBox(width: 5),
+                  const SizedBox(height: 6),
                   Text(
-                    isBlocked ? 'Terkunci FLAG_SECURE' : item.detectedType,
+                    cleanReasoning,
+                    maxLines: (!needsReasoningToggle || isReasoningExpanded) ? null : 4,
+                    overflow: (!needsReasoningToggle || isReasoningExpanded)
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: isBlocked ? p.errorInk : p.inkPrimary,
+                      fontSize: 13,
+                      height: 1.5,
+                      color: p.inkPrimary,
                     ),
                   ),
+                  if (needsReasoningToggle) ...[
+                    const SizedBox(height: 4),
+                    TextButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          if (isReasoningExpanded) {
+                            _expandedReasoningIds.remove(item.id);
+                          } else {
+                            _expandedReasoningIds.add(item.id);
+                          }
+                        });
+                      },
+                      icon: Icon(
+                        isReasoningExpanded ? Icons.expand_less : Icons.expand_more,
+                        size: 18,
+                      ),
+                      label: Text(
+                        isReasoningExpanded
+                            ? 'Ringkas penalaran'
+                            : 'Lihat penalaran lengkap',
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
-            if (item.autoActionStatus.isNotEmpty && !isBlocked) ...[
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  _sanitizeDashes(item.autoActionStatus),
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: p.readyInk,
-                  ),
-                ),
-              ),
-            ],
-            const Spacer(),
-            Text(
-              timeLabel,
-              style: TextStyle(fontSize: 12, color: p.inkSecondary),
-            ),
           ],
-        ),
-        if (cleanAnswer.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            decoration: BoxDecoration(
-              color: p.accentTint,
-              borderRadius: BorderRadius.circular(6),
-              border: Border(
-                left: BorderSide(color: p.accentText, width: 3),
-              ),
-            ),
-            child: Text(
-              'Jawaban: $cleanAnswer',
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.4,
-                fontWeight: FontWeight.w600,
-                color: p.accentOnTint,
-              ),
-            ),
-          ),
         ],
-        const SizedBox(height: 8),
-        Text(
-          isBlocked
-              ? 'Aplikasi tujuan memblokir tangkapan layar menggunakan proteksi FLAG_SECURE.'
-              : (item.formattedText.isEmpty
-                  ? 'Isi soal diproses langsung dari gambar layar.'
-                  : item.formattedText),
-          maxLines: boxed ? 3 : 4,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 13.5,
-            height: 1.45,
-            color: p.inkPrimary,
-          ),
-        ),
-        if (!isBlocked && (item.formattedText.isNotEmpty || cleanAnswer.isNotEmpty)) ...[
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (item.formattedText.isNotEmpty)
-                OutlinedButton(
-                  onPressed: () => _loadRecordIntoEditor(item),
-                  child: const Text('Buka di Lembar'),
-                ),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final toCopy = item.formattedText.isNotEmpty
-                      ? item.formattedText
-                      : cleanAnswer;
-                  await Clipboard.setData(ClipboardData(text: toCopy));
-                  _showSnack('Teks arsip disalin ke papan klip.');
-                },
-                icon: const Icon(Icons.content_copy, size: 16),
-                label: const Text('Salin'),
-              ),
-            ],
-          ),
-        ],
-      ],
-    );
-
-    if (!boxed) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: content,
       );
     }
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: p.borderStrong, width: 1),
+    Widget buildQuestionAndActionsColumn() {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isBlocked
+                ? 'Aplikasi tujuan memblokir tangkapan layar menggunakan proteksi FLAG_SECURE.'
+                : (item.formattedText.isEmpty
+                    ? 'Isi soal diproses langsung dari gambar layar.'
+                    : item.formattedText),
+            maxLines: 5,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.5,
+              color: p.inkPrimary,
+            ),
+          ),
+          if (!isBlocked &&
+              (item.formattedText.isNotEmpty ||
+                  cleanAnswer.isNotEmpty ||
+                  cleanReasoning.isNotEmpty)) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (item.formattedText.isNotEmpty)
+                  OutlinedButton(
+                    onPressed: () => _loadRecordIntoEditor(item),
+                    child: const Text('Buka di Lembar'),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final toCopy = item.formattedText.isNotEmpty
+                        ? item.formattedText
+                        : cleanAnswer;
+                    await Clipboard.setData(ClipboardData(text: toCopy));
+                    _showSnack('Teks arsip disalin ke papan klip.');
+                  },
+                  icon: const Icon(Icons.content_copy, size: 16),
+                  label: const Text('Salin Soal'),
+                ),
+                if (cleanReasoning.isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: cleanReasoning));
+                      _showSnack('Penalaran soal disalin ke papan klip.');
+                    },
+                    icon: const Icon(Icons.notes_outlined, size: 16),
+                    label: const Text('Salin Penalaran'),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      );
+    }
+
+    final hasAnswerOrReasoning =
+        cleanAnswer.isNotEmpty || (!isBlocked && cleanReasoning.isNotEmpty);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      indexLabel,
+                      style: QuickNoteTheme.serifTitle(context, size: 16),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: isBlocked ? p.errorTint : p.well,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: isBlocked ? p.errorInk : p.borderStrong,
+                          width: 1,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            isBlocked
+                                ? Icons.lock_outline
+                                : Icons.description_outlined,
+                            size: 13,
+                            color: isBlocked ? p.errorInk : p.inkPrimary,
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              isBlocked ? 'Terkunci FLAG_SECURE' : item.detectedType,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: isBlocked ? p.errorInk : p.inkPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (item.autoActionStatus.isNotEmpty && !isBlocked)
+                      Text(
+                        _sanitizeDashes(item.autoActionStatus),
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: p.readyInk,
+                        ),
+                      ),
+                  ],
+                ),
+                Text(
+                  timeLabel,
+                  style: TextStyle(fontSize: 12, color: p.inkSecondary),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (isTwoColumn && hasAnswerOrReasoning)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 5, child: buildQuestionAndActionsColumn()),
+                const SizedBox(width: 24),
+                Expanded(flex: 6, child: buildAnswerAndReasoningColumn()),
+              ],
+            )
+          else ...[
+            if (hasAnswerOrReasoning) ...[
+              buildAnswerAndReasoningColumn(),
+              const SizedBox(height: 10),
+            ],
+            buildQuestionAndActionsColumn(),
+          ],
+        ],
       ),
-      child: content,
     );
   }
 
@@ -1349,7 +1507,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bottomKeyboardPad = MediaQuery.viewInsetsOf(context).bottom + 28;
     final accGranted = _status.accessibilityGranted;
 
+    final effortHint = switch (_reasoningEffort) {
+      'low' =>
+        'Rendah (low): penalaran 1 sampai 2 langkah inti, respons tercepat dan paling hemat token.',
+      'high' =>
+        'Tinggi (high): penjabaran rumus, logika mendalam, dan evaluasi pengecoh untuk soal kompleks.',
+      _ =>
+        'Sedang (medium): keseimbangan kecepatan dan ketelitian dengan 2 sampai 4 langkah analisis.',
+    };
+
     return ListView(
+      key: const Key('settings_list'),
       padding: EdgeInsets.fromLTRB(20, 20, 20, bottomKeyboardPad),
       children: [
         Text(
@@ -1396,6 +1564,90 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: Text(accGranted ? 'Kelola Izin' : 'Buka Setelan Izin'),
             ),
           ],
+        ),
+        const SizedBox(height: 22),
+        Divider(height: 1, thickness: 1, color: p.ruleHairline),
+        const SizedBox(height: 22),
+        Text(
+          'Sesi & Cache Token (30 Menit)',
+          style: QuickNoteTheme.serifTitle(context, size: 19),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Permintaan soal beruntun memakai satu sesi aktif yang sama agar prefix instruksi dan konteks tidak dihitung ulang dari nol. Sesi baru hanya dibuat otomatis setelah 30 menit tanpa aktivitas.',
+          style: TextStyle(fontSize: 13, height: 1.45, color: p.inkSecondary),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: p.well,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: p.borderStrong, width: 1),
+          ),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _sessionCache.hasActiveSession
+                              ? Icons.schedule
+                              : Icons.hourglass_empty,
+                          size: 17,
+                          color: _sessionCache.hasActiveSession
+                              ? p.readyInk
+                              : p.inkSecondary,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            _sessionCache.hasActiveSession
+                                ? 'Sesi aktif (${_sessionCache.turnCount} soal · reset otomatis dalam ${_sessionCache.remainingMinutes} menit)'
+                                : 'Belum ada sesi aktif',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.inkPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _sessionCache.hasActiveSession
+                          ? (_sessionCache.cachedTokens > 0
+                              ? 'Token terhemat dari cache penyedia: ${_sessionCache.cachedTokens} dari ${_sessionCache.promptTokens} token input.'
+                              : (_sessionCache.promptTokens > 0
+                                  ? 'Total pemakaian sesi berjalan: ${_sessionCache.promptTokens} token input.'
+                                  : 'Sesi tersambung dan siap memakai ulang prefix konteks soal berikutnya.'))
+                          : 'Sesi cache 30 menit akan dimulai otomatis saat soal pertama diproses.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.4,
+                        color: p.inkSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _resetSessionCache,
+                icon: const Icon(Icons.refresh, size: 17),
+                label: const Text('Mulai Sesi Baru'),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 22),
         Divider(height: 1, thickness: 1, color: p.ruleHairline),
@@ -1543,6 +1795,70 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   (value: 'text_only', label: 'Hanya Teks'),
                 ],
               ),
+              const SizedBox(height: 16),
+              Text(
+                'Kedalaman Penalaran (Reasoning Effort)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: p.inkPrimary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _EditorialSegmentBar<String>(
+                value: _reasoningEffort,
+                onChanged: (v) => setState(() => _reasoningEffort = v),
+                items: const [
+                  (value: 'low', label: 'Rendah'),
+                  (value: 'medium', label: 'Sedang'),
+                  (value: 'high', label: 'Tinggi'),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                effortHint,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.4,
+                  color: p.inkSecondary,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Instruksi Sistem (System Prompt)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: p.inkPrimary,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Arahkan gaya bahasa, ketelitian, atau aturan pengerjaan soal. Format respons JSON tetap dikunci otomatis agar pembacaan opsi dan isian uraian tidak rusak.',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.4,
+                  color: p.inkSecondary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('system_prompt_field'),
+                controller: _systemPromptController,
+                maxLines: 4,
+                style: TextStyle(fontSize: 13.5, height: 1.45, color: p.inkPrimary),
+                decoration: const InputDecoration(
+                  hintText: 'Tulis instruksi sistem untuk mengarahkan jawaban model...',
+                ),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton(
+                  onPressed: _restoreDefaultSystemPrompt,
+                  child: const Text('Kembalikan Instruksi Bawaan'),
+                ),
+              ),
               if (_isTestingAi) ...[
                 const SizedBox(height: 14),
                 Container(
@@ -1659,24 +1975,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           style: TextStyle(fontSize: 14, color: p.inkPrimary),
           decoration: InputDecoration(
             hintText: 'Masukkan kunci rahasia API penyedia',
-            suffixIcon: Semantics(
-              button: true,
-              label: _obscureApiKey
-                  ? 'Tampilkan karakter kunci API'
-                  : 'Sembunyikan karakter kunci API',
-              child: IconButton(
-                tooltip: _obscureApiKey
-                    ? 'Tampilkan kunci API'
-                    : 'Sembunyikan kunci API',
-                icon: Icon(
-                  _obscureApiKey
-                      ? Icons.visibility_off_outlined
-                      : Icons.visibility_outlined,
-                  size: 19,
-                ),
-                onPressed: () =>
-                    setState(() => _obscureApiKey = !_obscureApiKey),
+            suffixIcon: IconButton(
+              tooltip: _obscureApiKey
+                  ? 'Tampilkan kunci API'
+                  : 'Sembunyikan kunci API',
+              icon: Icon(
+                _obscureApiKey
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+                size: 19,
               ),
+              onPressed: () =>
+                  setState(() => _obscureApiKey = !_obscureApiKey),
             ),
           ),
         ),

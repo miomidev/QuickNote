@@ -46,4 +46,5 @@ QuickNote adalah buku catatan harian dan utilitas tangkapan teks untuk Android. 
   - `8px`: Tombol aksi, input teks, dan pemilih segmen.
   - `6px`: Label status fungsional dan lencana `QN`.
 - **Elevation**: Nol bayangan (`elevation: 0`) di seluruh layar dalam aplikasi; hierarki dibangun lewat kontras bidang kertas dan garis `1px`. Bayangan (`6dp`) hanya dipakai pada jendela overlay mengambang Android agar terpisah secara fisik dari aplikasi lain di bawahnya.
-- **Icons**: Hanya ikon fungsional literal (salin, buku catatan, arsip, setelan, mata sandi, tema terang/gelap) yang selalu berdampingan dengan label teks atau atribut semantik; dilarang memakai ikon kilau/bintang AI generik.
+- **Icons**: Hanya ikon fungsional literal (salin, buku catatan, arsip, setelan, jam sesi, mata sandi, tema terang/gelap) yang selalu berdampingan dengan label teks atau atribut semantik; dilarang memakai ikon kilau/bintang AI generik.
+- **Archive Ledger & Reasoning Well**: Daftar arsip disusun sebagai buku besar berpenomoran (`01`, `02`) dengan pembatas `1px` tanpa kotak kartu berulang, sedangkan langkah penalaran model diletakkan dalam bidang lekuk (`well`) yang dapat diperluas agar tetap terbaca pada layar sempit maupun perbesaran teks 200%.

@@ -173,4 +173,36 @@ class OverlayBridge {
       // Ignore on unsupported platforms
     }
   }
+
+  Future<SessionCacheStatus> getSessionCacheStatus() async {
+    try {
+      final map = await _methodChannel
+          .invokeMethod<Map<dynamic, dynamic>>('getSessionCacheStatus')
+          .timeout(const Duration(seconds: 2));
+      if (map == null) return SessionCacheStatus.empty();
+      return SessionCacheStatus.fromMap(map);
+    } on MissingPluginException {
+      return SessionCacheStatus.empty();
+    } on PlatformException {
+      return SessionCacheStatus.empty();
+    } on TimeoutException {
+      return SessionCacheStatus.empty();
+    }
+  }
+
+  Future<SessionCacheStatus> resetSessionCache() async {
+    try {
+      final map = await _methodChannel
+          .invokeMethod<Map<dynamic, dynamic>>('resetSessionCache')
+          .timeout(const Duration(seconds: 2));
+      if (map == null) return SessionCacheStatus.empty();
+      return SessionCacheStatus.fromMap(map);
+    } on MissingPluginException {
+      return SessionCacheStatus.empty();
+    } on PlatformException {
+      return SessionCacheStatus.empty();
+    } on TimeoutException {
+      return SessionCacheStatus.empty();
+    }
+  }
 }
