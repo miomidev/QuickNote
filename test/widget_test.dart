@@ -11,6 +11,8 @@ import 'package:quicknote/theme/quicknote_theme.dart';
 class _MockNativeState {
   String themeMode = 'light';
   String lastClipboardText = '';
+  bool activated = true;
+  String activationSubject = 'TIM-RBS';
   bool serviceRunning = false;
   bool accGranted = false;
   bool failHistoryOnce = false;
@@ -154,6 +156,44 @@ _MockNativeState _setupMockOverlayChannel({_MockNativeState? initial}) {
           'promptTokens': 0,
         };
         return state.sessionStatus;
+      case 'getActivationStatus':
+        return {
+          'activated': state.activated,
+          'subject': state.activationSubject,
+          'issuedAt': 1797330000,
+          'expiresAt': 0,
+          'error': '',
+        };
+      case 'activateToken':
+        final raw = ((call.arguments as Map?)?['token'] as String? ?? '').trim();
+        if (raw == 'QN1.VALID_TIM_RBS.SIG') {
+          state.activated = true;
+          state.activationSubject = 'TIM-RBS';
+          return {
+            'activated': true,
+            'subject': 'TIM-RBS',
+            'issuedAt': 1797330000,
+            'expiresAt': 0,
+            'error': '',
+          };
+        }
+        return {
+          'activated': false,
+          'subject': '',
+          'issuedAt': 0,
+          'expiresAt': 0,
+          'error': 'Token aktivasi ditolak atau bukan dari pemilik aplikasi.',
+        };
+      case 'deactivateToken':
+        state.activated = false;
+        state.serviceRunning = false;
+        return {
+          'activated': false,
+          'subject': '',
+          'issuedAt': 0,
+          'expiresAt': 0,
+          'error': '',
+        };
       default:
         return null;
     }
@@ -591,12 +631,77 @@ E. Masyarakat tidak puas dengan kesejahteraan hidup mereka walaupun terjadi eksp
       await _scrollInList(tester, const Key('settings_list'), find.text('Simpan Setelan'));
       await tester.tap(find.text('Simpan Setelan'));
       await tester.pumpAndSettle();
+      await _clearSnacks(tester);
 
       expect(mockState.aiCfg['reasoningEffort'], 'high');
       expect(
         mockState.aiCfg['systemPrompt'],
         'Fokus pada analisis konsep fisika dan matematika secara ringkas.',
       );
+
+      // Lock & re-test Activation Gate end-to-end
+      await _scrollInList(tester, const Key('settings_list'), find.text('Kunci & Ganti Token'));
+      await tester.tap(find.text('Kunci & Ganti Token'));
+      await tester.pumpAndSettle();
+      await _clearSnacks(tester);
+      expect(find.text('Aktivasi QuickNote'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+    });
+
+    testWidgets('blocks workspace behind Activation Gate until valid token is entered and allows theme switching on lock screen', (tester) async {
+      final lockedState = _MockNativeState()
+        ..activated = false
+        ..lastClipboardText = 'QN1.VALID_TIM_RBS.SIG';
+      _setupMockOverlayChannel(initial: lockedState);
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(const QuickNoteApp());
+      await tester.pumpAndSettle();
+
+      expect(find.text('Aktivasi QuickNote'), findsOneWidget);
+      expect(find.text('Terkunci'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(find.text('Lembar Catatan'), findsNothing);
+
+      // Theme toggle works even while locked
+      await tester.tap(find.byTooltip('Tema malam gelap'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        QuickNotePalette.dark.canvas,
+      );
+      await tester.tap(find.byTooltip('Tema kertas terang'));
+      await tester.pumpAndSettle();
+
+      // Empty submit validation
+      await tester.tap(find.byKey(const Key('activate_submit_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Masukkan token aktivasi terlebih dahulu.'), findsOneWidget);
+
+      // Invalid token error
+      await tester.enterText(find.byKey(const Key('activation_token_field')), 'TOKEN-ASAL');
+      await tester.tap(find.byKey(const Key('activate_submit_button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Token aktivasi ditolak atau bukan dari pemilik aplikasi.'),
+        findsOneWidget,
+      );
+
+      // Paste valid token from clipboard & unlock workspace
+      await tester.tap(find.text('Tempel Token'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('activate_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Aktivasi QuickNote'), findsNothing);
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.text('Lencana tangkapan layar'), findsOneWidget);
+      await _scrollInList(tester, const Key('sheet_list'), find.text('Lembar Catatan'));
+      expect(find.text('Lembar Catatan'), findsOneWidget);
+      expect(lockedState.activated, isTrue);
     });
 
     testWidgets('renders Archive error state and recovers via Muat Ulang Arsip, and holds across 768px, 1100px, Dark Mode, and 200% text zoom', (tester) async {

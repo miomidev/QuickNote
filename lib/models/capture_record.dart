@@ -193,6 +193,37 @@ class SessionCacheStatus {
   final int promptTokens;
 }
 
+class ActivationStatus {
+  const ActivationStatus({
+    required this.activated,
+    this.subject = '',
+    this.issuedAt = 0,
+    this.expiresAt = 0,
+    this.error = '',
+  });
+
+  factory ActivationStatus.locked([String error = '']) => ActivationStatus(
+        activated: false,
+        error: error,
+      );
+
+  factory ActivationStatus.fromMap(Map<dynamic, dynamic> map) {
+    return ActivationStatus(
+      activated: map['activated'] == true,
+      subject: (map['subject'] as String?) ?? '',
+      issuedAt: (map['issuedAt'] as num?)?.toInt() ?? 0,
+      expiresAt: (map['expiresAt'] as num?)?.toInt() ?? 0,
+      error: (map['error'] as String?) ?? '',
+    );
+  }
+
+  final bool activated;
+  final String subject;
+  final int issuedAt;
+  final int expiresAt;
+  final String error;
+}
+
 class CaptureRecord {
   const CaptureRecord({
     required this.id,

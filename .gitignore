@@ -44,10 +44,13 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
-# Android release signing secrets (never commit)
+# Android release signing & activation private keys (never commit)
 *.jks
 *.keystore
+*.p8
+*.pem
 /android/key.properties
+/keys/
 
 # Widget Preview related
 .widget_preview/

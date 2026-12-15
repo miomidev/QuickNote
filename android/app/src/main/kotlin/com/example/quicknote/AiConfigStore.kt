@@ -101,4 +101,31 @@ object AiConfigStore {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString("themeMode", mode).apply()
     }
+
+    fun getActivationStatus(context: Context): ActivationResult {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedToken = prefs.getString("activationToken", null)
+        if (savedToken.isNullOrBlank()) {
+            return ActivationResult(valid = false, error = "")
+        }
+        return ActivationVerifier.verify(savedToken)
+    }
+
+    fun isActivated(context: Context): Boolean = getActivationStatus(context).valid
+
+    fun activateWithToken(context: Context, rawToken: String): ActivationResult {
+        val check = ActivationVerifier.verify(rawToken)
+        if (check.valid) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString("activationToken", ActivationVerifier.normalizeToken(rawToken))
+                .apply()
+        }
+        return check
+    }
+
+    fun clearActivation(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().remove("activationToken").apply()
+    }
 }

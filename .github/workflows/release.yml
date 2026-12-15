@@ -133,6 +133,16 @@ jobs:
           name: QuickNote-${{ steps.meta.outputs.release_tag }}
           path: dist/
 
+      - name: Remove unactivated previous release (v1.0.0-b1)
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "v1.0.0-b1" >/dev/null 2>&1; then
+            gh release delete "v1.0.0-b1" --cleanup-tag --yes
+            echo "Deleted earlier unactivated release v1.0.0-b1 and its tag."
+          fi
+
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2

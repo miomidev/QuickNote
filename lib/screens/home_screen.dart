@@ -35,12 +35,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   List<CaptureRecord> _history = [];
   SessionCacheStatus _sessionCache = SessionCacheStatus.empty();
+  ActivationStatus _activation = ActivationStatus.locked();
   final Set<String> _expandedReasoningIds = <String>{};
   bool _isLoadingInitial = true;
   String? _loadError;
   bool _isBusy = false;
+  bool _isActivating = false;
+  String? _activationError;
   bool _showRawImporter = false;
 
+  final TextEditingController _activationTokenController = TextEditingController();
   final TextEditingController _baseUrlController = TextEditingController();
   final TextEditingController _apiKeyController = TextEditingController();
   final TextEditingController _textModelController = TextEditingController();
@@ -74,8 +78,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
     }
     try {
-      await _loadAiConfig();
-      await _refreshAll();
+      final act = await _bridge.getActivationStatus();
+      if (mounted) {
+        setState(() => _activation = act);
+      }
+      if (act.activated) {
+        await _loadAiConfig();
+        await _refreshAll();
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _loadError = 'Gagal memuat data lokal: $e');
@@ -224,13 +234,78 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _showSnack('Paket penyedia dimuat. Isi kunci API lalu tekan Simpan Setelan.');
   }
 
+  Future<void> _submitActivationToken() async {
+    final token = _activationTokenController.text.trim();
+    if (token.isEmpty) {
+      setState(() => _activationError = 'Masukkan token aktivasi terlebih dahulu.');
+      return;
+    }
+    setState(() {
+      _isActivating = true;
+      _activationError = null;
+    });
+    final res = await _bridge.activateToken(token);
+    if (!mounted) return;
+    if (!res.activated) {
+      setState(() {
+        _isActivating = false;
+        _activationError = res.error.isNotEmpty
+            ? res.error
+            : 'Token aktivasi tidak valid.';
+      });
+      return;
+    }
+    setState(() {
+      _activation = res;
+      _isActivating = false;
+      _activationError = null;
+      _activationTokenController.clear();
+    });
+    await _loadAiConfig();
+    await _refreshAll();
+    _showSnack('Aktivasi berhasil untuk ${res.subject}.');
+  }
+
+  Future<void> _pasteTokenFromClipboard() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clip?.text?.trim() ?? '';
+    if (!mounted) return;
+    if (text.isEmpty) {
+      setState(() => _activationError = 'Papan klip kosong.');
+      return;
+    }
+    setState(() {
+      _activationTokenController.text = text;
+      _activationError = null;
+    });
+  }
+
+  Future<void> _deactivateLicense() async {
+    final res = await _bridge.deactivateToken();
+    if (!mounted) return;
+    setState(() {
+      _activation = res;
+      _status = _status.copyWith(serviceRunning: false);
+      _selectedTab = 0;
+      _activationError = null;
+    });
+    _showSnack('Akses perangkat dikunci kembali.');
+  }
+
   Future<void> _refreshAll() async {
     try {
+      final act = await _bridge.getActivationStatus();
+      if (!mounted) return;
+      if (!act.activated) {
+        setState(() => _activation = act);
+        return;
+      }
       final status = await _bridge.getStatus();
       final history = await _bridge.getHistory();
       final sessionCache = await _bridge.getSessionCacheStatus();
       if (!mounted) return;
       setState(() {
+        _activation = act;
         _status = status;
         _selectedMode = status.mode;
         _selectedActionMode = status.actionMode;
@@ -424,6 +499,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _eventSub?.cancel();
+    _activationTokenController.dispose();
     _baseUrlController.dispose();
     _apiKeyController.dispose();
     _textModelController.dispose();
@@ -443,7 +519,47 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final width = constraints.maxWidth;
         final isMedium = width >= 600 && width < 960;
         final isWide = width >= 960;
-        final useSideRail = isMedium || isWide;
+        final useSideRail = _activation.activated && (isMedium || isWide);
+
+        if (!_activation.activated) {
+          return Scaffold(
+            backgroundColor: p.canvas,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  _buildEditorialTopBar(context),
+                  Expanded(
+                    child: _isLoadingInitial
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(32),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.2,
+                                      color: p.accentText,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Text(
+                                    'Memeriksa status aktivasi...',
+                                    style: TextStyle(fontSize: 14, color: p.inkSecondary),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        : _buildActivationGate(context),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
 
         final activePage = IndexedStack(
           index: _selectedTab,
@@ -553,7 +669,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _buildEditorialTopBar(BuildContext context) {
     final p = QuickNotePalette.of(context);
-    final active = _status.serviceRunning;
+    final unlocked = _activation.activated;
+    final active = unlocked && _status.serviceRunning;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: p.canvas,
@@ -595,10 +712,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
-                  color: active ? p.readyTint : p.well,
+                  color: !unlocked ? p.well : (active ? p.readyTint : p.well),
                   borderRadius: BorderRadius.circular(6),
                   border: Border.all(
-                    color: active ? p.readyInk : p.borderStrong,
+                    color: !unlocked
+                        ? p.borderStrong
+                        : (active ? p.readyInk : p.borderStrong),
                     width: 1,
                   ),
                 ),
@@ -606,17 +725,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      active
-                          ? Icons.check_circle_outline
-                          : Icons.bookmark_border,
+                      !unlocked
+                          ? Icons.lock_outline
+                          : (active
+                              ? Icons.check_circle_outline
+                              : Icons.bookmark_border),
                       size: 14,
-                      color: active ? p.readyInk : p.inkSecondary,
+                      color: !unlocked
+                          ? p.inkSecondary
+                          : (active ? p.readyInk : p.inkSecondary),
                     ),
                     const SizedBox(width: 6),
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 110),
                       child: Text(
-                        active ? 'Lencana tampil' : 'Siaga',
+                        !unlocked
+                            ? 'Terkunci'
+                            : (active ? 'Lencana tampil' : 'Siaga'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -644,6 +769,118 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActivationGate(BuildContext context) {
+    final p = QuickNotePalette.of(context);
+    final bottomPad = MediaQuery.viewInsetsOf(context).bottom + 28;
+
+    return SingleChildScrollView(
+      key: const Key('activation_scroll'),
+      padding: EdgeInsets.fromLTRB(20, 28, 20, bottomPad),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Container(
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: p.borderStrong, width: 1),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Aktivasi QuickNote',
+                  style: QuickNoteTheme.serifTitle(context, size: 22),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Aplikasi ini dilindungi token aktivasi tim. Tempel token yang dibagikan pemilik aplikasi untuk membuka Lembar Catatan, Arsip, dan layanan lencana QN.',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.5,
+                    color: p.inkSecondary,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  'Token Aktivasi',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: p.inkPrimary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  key: const Key('activation_token_field'),
+                  controller: _activationTokenController,
+                  maxLines: 3,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _submitActivationToken(),
+                  style: TextStyle(fontSize: 13.5, height: 1.4, color: p.inkPrimary),
+                  decoration: const InputDecoration(
+                    hintText: 'Contoh format: QN1....',
+                  ),
+                ),
+                if (_activationError != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: p.errorTint,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: p.errorInk, width: 1),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.error_outline, size: 18, color: p.errorInk),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _activationError!,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.4,
+                              fontWeight: FontWeight.w600,
+                              color: p.errorInk,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    FilledButton(
+                      key: const Key('activate_submit_button'),
+                      onPressed: _isActivating ? null : _submitActivationToken,
+                      child: Text(
+                        _isActivating ? 'Memeriksa...' : 'Aktivasi Sekarang',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _isActivating ? null : _pasteTokenFromClipboard,
+                      icon: const Icon(Icons.content_paste, size: 17),
+                      label: const Text('Tempel Token'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -1950,6 +2187,49 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 22),
+        Divider(height: 1, thickness: 1, color: p.ruleHairline),
+        const SizedBox(height: 22),
+        Text(
+          'Status Aktivasi Perangkat',
+          style: QuickNoteTheme.serifTitle(context, size: 19),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 12,
+          runSpacing: 10,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.verified_user_outlined, size: 19, color: p.readyInk),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      _activation.expiresAt > 0
+                          ? 'Aktif untuk ${_activation.subject.isEmpty ? "Tim" : _activation.subject} (berlaku terbatas)'
+                          : 'Aktif permanen untuk ${_activation.subject.isEmpty ? "Tim" : _activation.subject}',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.inkPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: _deactivateLicense,
+              icon: const Icon(Icons.lock_outline, size: 17),
+              label: const Text('Kunci & Ganti Token'),
+            ),
+          ],
         ),
       ],
     );

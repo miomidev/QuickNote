@@ -205,4 +205,57 @@ class OverlayBridge {
       return SessionCacheStatus.empty();
     }
   }
+
+  Future<ActivationStatus> getActivationStatus() async {
+    try {
+      final map = await _methodChannel
+          .invokeMethod<Map<dynamic, dynamic>>('getActivationStatus')
+          .timeout(const Duration(seconds: 2));
+      if (map == null) return ActivationStatus.locked();
+      return ActivationStatus.fromMap(map);
+    } on MissingPluginException {
+      return ActivationStatus.locked();
+    } on PlatformException {
+      return ActivationStatus.locked();
+    } on TimeoutException {
+      return ActivationStatus.locked();
+    }
+  }
+
+  Future<ActivationStatus> activateToken(String token) async {
+    try {
+      final map = await _methodChannel
+          .invokeMethod<Map<dynamic, dynamic>>(
+            'activateToken',
+            {'token': token},
+          )
+          .timeout(const Duration(seconds: 3));
+      if (map == null) {
+        return ActivationStatus.locked('Tidak ada respons verifikasi.');
+      }
+      return ActivationStatus.fromMap(map);
+    } on MissingPluginException {
+      return ActivationStatus.locked('Verifikasi token hanya tersedia di Android.');
+    } on PlatformException catch (e) {
+      return ActivationStatus.locked(e.message ?? 'Verifikasi token gagal.');
+    } on TimeoutException {
+      return ActivationStatus.locked('Waktu verifikasi habis.');
+    }
+  }
+
+  Future<ActivationStatus> deactivateToken() async {
+    try {
+      final map = await _methodChannel
+          .invokeMethod<Map<dynamic, dynamic>>('deactivateToken')
+          .timeout(const Duration(seconds: 2));
+      if (map == null) return ActivationStatus.locked();
+      return ActivationStatus.fromMap(map);
+    } on MissingPluginException {
+      return ActivationStatus.locked();
+    } on PlatformException {
+      return ActivationStatus.locked();
+    } on TimeoutException {
+      return ActivationStatus.locked();
+    }
+  }
 }

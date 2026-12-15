@@ -161,6 +161,15 @@ object AccessibilityOverlayEngine {
 
     fun show(service: QuickNoteAccessibilityService, mode: String? = null) {
         mainHandler.post {
+            if (!AiConfigStore.isActivated(service)) {
+                hideInternal(emit = true)
+                Toast.makeText(
+                    service,
+                    "QuickNote belum diaktivasi.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@post
+            }
             if (!mode.isNullOrBlank()) {
                 currentMode = mode
             }
@@ -401,6 +410,10 @@ object AccessibilityOverlayEngine {
 
     private fun startExecutionPipeline(manualAppend: Boolean) {
         val service = attachedService ?: QuickNoteAccessibilityService.instance ?: return
+        if (!AiConfigStore.isActivated(service)) {
+            hide()
+            return
+        }
         val wm = windowManager ?: return
         updateScreenMetrics(service, wm)
 

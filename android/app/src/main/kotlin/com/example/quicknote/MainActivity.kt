@@ -64,6 +64,11 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "startFloatingService" -> {
+                        if (!AiConfigStore.isActivated(this)) {
+                            AccessibilityOverlayEngine.hide()
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
                         val service = QuickNoteAccessibilityService.instance
                         if (service == null) {
                             openAccessibilitySettings()
@@ -132,6 +137,18 @@ class MainActivity : FlutterActivity() {
                     }
                     "getDefaultSystemPrompt" -> {
                         result.success(AiConfigStore.DEFAULT_SYSTEM_PROMPT)
+                    }
+                    "getActivationStatus" -> {
+                        result.success(AiConfigStore.getActivationStatus(this).toMap())
+                    }
+                    "activateToken" -> {
+                        val token = call.argument<String>("token") ?: ""
+                        result.success(AiConfigStore.activateWithToken(this, token).toMap())
+                    }
+                    "deactivateToken" -> {
+                        AiConfigStore.clearActivation(this)
+                        AccessibilityOverlayEngine.hide()
+                        result.success(AiConfigStore.getActivationStatus(this).toMap())
                     }
                     else -> result.notImplemented()
                 }
