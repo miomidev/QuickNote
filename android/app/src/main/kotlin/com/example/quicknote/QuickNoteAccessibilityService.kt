@@ -84,11 +84,13 @@ class QuickNoteAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        AccessibilityOverlayEngine.onServiceDisconnected()
         instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        AccessibilityOverlayEngine.onServiceDisconnected()
         instance = null
         super.onDestroy()
     }
@@ -173,7 +175,7 @@ class QuickNoteAccessibilityService : AccessibilityService() {
 
         traverse(root)
 
-        // Case 1: Web/Native RadioButton / CheckBox question (e.g. Google Forms PG!)
+        // Google Forms multiple-choice options often omit A-E prefixes on RadioButton nodes.
         if (rawRadioNodes.size >= 2 && !requestedMode.equals("essay", ignoreCase = true)) {
             val resolvedRadios = rawRadioNodes
                 .sortedBy { it.second.centerY() }
@@ -294,8 +296,6 @@ class QuickNoteAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Case 2: Multi-question Web Form Essay (e.g. Google Forms "Jawaban Anda" EditText!)
-        // Only trigger structured web essay extraction for browsers/WebViews when no radios matched
         val isBrowserOrWebForm = pkg.contains("chrome", true) ||
             pkg.contains("browser", true) ||
             pkg.contains("brave", true) ||

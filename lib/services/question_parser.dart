@@ -32,7 +32,7 @@ class QuestionParser {
     r'^[<>«»←→‹›•\-_|\s]+|[<>«»←→‹›•\-_|\s]+$',
   );
   static final RegExp _navPhraseRegex = RegExp(
-    r'^(?:sebelumnya|berikutnya|selanjutnya|ragu(?:-ragu)?|selesai|lewati|kembali|kirim(?:\s+jawaban)?|simpan(?:\s+jawaban)?|kumpulkan|lihat\s+pembahasan|pembahasan|tandai(?:\s+soal)?|sebelumnya\s+(?:berikutnya|selanjutnya|selesai)|(?:ragu(?:-ragu)?\s+)?(?:berikutnya|selanjutnya))$',
+    r'^(?:sebelumnya|berikutnya|selanjutnya|ragu(?:-ragu)?|soal\s+\d+\s+(?:dari|/)\s+\d+(?:\s+\S?\s*ragu(?:-ragu)?)?|selesai|lewati|kembali|kirim(?:\s+jawaban)?|simpan(?:\s+jawaban)?|kumpulkan|lihat\s+pembahasan|pembahasan|tandai(?:\s+soal)?|sebelumnya\s+(?:berikutnya|selanjutnya|selesai)|(?:ragu(?:-ragu)?\s+)?(?:berikutnya|selanjutnya))$',
     caseSensitive: false,
   );
 

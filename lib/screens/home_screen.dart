@@ -6,11 +6,19 @@ import 'package:flutter/services.dart';
 import '../models/capture_record.dart';
 import '../services/overlay_bridge.dart';
 import '../services/question_parser.dart';
+import '../theme/quicknote_theme.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, this.bridge});
+  const HomeScreen({
+    super.key,
+    this.bridge,
+    this.isDarkMode = false,
+    this.onToggleTheme,
+  });
 
   final OverlayBridge? bridge;
+  final bool isDarkMode;
+  final VoidCallback? onToggleTheme;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -24,10 +32,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   OverlayStatus _status = OverlayStatus.empty();
   String _selectedMode = 'auto';
   String _selectedActionMode = 'ask_ai';
-  List<CaptureRecord> _history = [];
-  bool _isBusy = false;
 
-  // AI Settings controllers & state
+  List<CaptureRecord> _history = [];
+  bool _isLoadingInitial = true;
+  String? _loadError;
+  bool _isBusy = false;
+  bool _showRawImporter = false;
+
   final TextEditingController _baseUrlController = TextEditingController();
   final TextEditingController _apiKeyController = TextEditingController();
   final TextEditingController _textModelController = TextEditingController();
@@ -38,7 +49,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? _aiTestMessage;
   bool _aiTestSuccess = false;
 
-  // Editor & Tester controllers
   final TextEditingController _rawOcrController = TextEditingController();
   final TextEditingController _questionController = TextEditingController();
   final TextEditingController _optionsController = TextEditingController();
@@ -49,12 +59,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _listenEvents();
-    _initLoad();
+    _initLoad(fromInit: true);
   }
 
-  Future<void> _initLoad() async {
-    await _loadAiConfig();
-    await _refreshAll();
+  Future<void> _initLoad({bool fromInit = false}) async {
+    if (!fromInit && mounted) {
+      setState(() {
+        _isLoadingInitial = true;
+        _loadError = null;
+      });
+    }
+    try {
+      await _loadAiConfig();
+      await _refreshAll();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _loadError = 'Gagal memuat data lokal: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingInitial = false);
+      }
+    }
   }
 
   @override
@@ -128,13 +154,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _saveAiSettings({bool silent = false}) async {
+  Future<void> _saveAiSettings() async {
     final settings = _collectCurrentAiSettings();
     await _bridge.saveAiConfig(settings);
     await _refreshAll();
-    if (!silent) {
-      _showSnack('Pengaturan AI berhasil disimpan');
-    }
+    _showSnack('Setelan model berhasil disimpan.');
   }
 
   Future<void> _testAiConnection() async {
@@ -149,9 +173,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _isTestingAi = false;
       _aiTestSuccess = res.success;
-      _aiTestMessage = res.message;
+      _aiTestMessage = _sanitizeDashes(res.message);
     });
-    _showSnack(res.message, isError: !res.success);
   }
 
   void _applyProviderPreset({
@@ -167,27 +190,43 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _visionRouting = routing;
       _aiTestMessage = null;
     });
-    _showSnack('Preset diterapkan — masukkan API Key lalu klik Simpan');
+    _showSnack('Paket penyedia dimuat. Isi kunci API lalu tekan Simpan Setelan.');
   }
 
   Future<void> _refreshAll() async {
-    final status = await _bridge.getStatus();
-    final history = await _bridge.getHistory();
-    if (!mounted) return;
-    setState(() {
-      _status = status;
-      _selectedMode = status.mode;
-      _selectedActionMode = status.actionMode;
-      _history = history;
-    });
+    try {
+      final status = await _bridge.getStatus();
+      final history = await _bridge.getHistory();
+      if (!mounted) return;
+      setState(() {
+        _status = status;
+        _selectedMode = status.mode;
+        _selectedActionMode = status.actionMode;
+        _history = history;
+        _loadError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = 'Gagal menyegarkan arsip catatan: $e';
+      });
+    }
   }
 
   Future<void> _loadHistory() async {
-    final history = await _bridge.getHistory();
-    if (!mounted) return;
-    setState(() {
-      _history = history;
-    });
+    try {
+      final history = await _bridge.getHistory();
+      if (!mounted) return;
+      setState(() {
+        _history = history;
+        _loadError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = 'Gagal membaca arsip catatan: $e';
+      });
+    }
   }
 
   Future<void> _toggleFloatingService() async {
@@ -195,23 +234,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       if (_status.serviceRunning) {
         await _bridge.stopFloatingService();
-        _showSnack('Floating QuickNote dimatikan');
+        _showSnack('Lencana QN disembunyikan dari layar.');
       } else {
-        var overlayOk = _status.overlayGranted;
-        if (!overlayOk) {
-          overlayOk = await _bridge.requestOverlayPermission();
-        }
-        if (!overlayOk) {
-          _showSnack('Aktifkan izin "Tampil di atas aplikasi lain" terlebih dahulu', isError: true);
+        if (!_status.accessibilityGranted) {
+          await _bridge.requestAccessibilityPermission();
+          _showSnack(
+            'Aktifkan layanan QuickNote di menu Aksesibilitas Android terlebih dahulu.',
+            isError: true,
+          );
           return;
-        }
-        if (!_status.notificationGranted) {
-          await _bridge.requestNotificationPermission();
         }
         await _bridge.saveAiConfig(_collectCurrentAiSettings());
         final started = await _bridge.startFloatingService(mode: _selectedMode);
         if (started) {
-          _showSnack('Floating QuickNote AI aktif! Buka Bimbel RBS untuk mulai simulasi.');
+          _showSnack('Lencana QN tampil di layar.');
+        } else {
+          _showSnack(
+            'Layanan belum terhubung. Matikan lalu nyalakan kembali akses QuickNote di Setelan.',
+            isError: true,
+          );
         }
       }
     } finally {
@@ -220,18 +261,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         setState(() => _isBusy = false);
       }
     }
-  }
-
-  Future<void> _requestMediaProjection() async {
-    final granted = await _bridge.requestMediaProjection();
-    await _refreshAll();
-    if (!mounted) return;
-    _showSnack(
-      granted
-          ? 'Screen capture siap digunakan oleh floating button'
-          : 'Izin screen capture dibatalkan',
-      isError: !granted,
-    );
   }
 
   Future<void> _changeMode(String mode) async {
@@ -249,7 +278,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _parseRawTextIntoEditor() {
     final raw = _rawOcrController.text.trim();
     if (raw.isEmpty) {
-      _showSnack('Tempel teks OCR mentah atau muat contoh soal terlebih dahulu', isError: true);
+      _showSnack('Tempel teks mentah atau muat salah satu sampel terlebih dahulu.', isError: true);
       return;
     }
     final parsed = QuestionParser.parse(raw, requestedMode: 'auto');
@@ -258,25 +287,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _questionController.text = parsed.question;
       _optionsController.text = parsed.options.join('\n');
     });
-    _showSnack('Terdeteksi sebagai ${parsed.detectedType}');
+    _showSnack('Teks dirapikan sebagai ${parsed.detectedType}.');
   }
 
   void _loadSample(bool multipleChoice) {
     final sample = multipleChoice
         ? QuestionParser.sampleMultipleChoiceRaw.trim()
         : QuestionParser.sampleEssayRaw.trim();
-    _rawOcrController.text = sample;
+    setState(() {
+      _showRawImporter = true;
+      _rawOcrController.text = sample;
+    });
     _parseRawTextIntoEditor();
+  }
+
+  void _clearSheet() {
+    setState(() {
+      _rawOcrController.clear();
+      _questionController.clear();
+      _optionsController.clear();
+    });
+    _showSnack('Lembar catatan dikosongkan.');
   }
 
   void _loadRecordIntoEditor(CaptureRecord record, {bool switchTab = true}) {
     setState(() {
       _rawOcrController.text = record.rawText;
-      _editorQuestionType = record.detectedType == 'Pilihan Ganda' ? 'Pilihan Ganda' : 'Essay';
+      _editorQuestionType =
+          record.detectedType == 'Pilihan Ganda' ? 'Pilihan Ganda' : 'Essay';
       _questionController.text = record.question;
       _optionsController.text = record.options.join('\n');
       if (switchTab) {
-        _selectedTab = 2;
+        _selectedTab = 0;
       }
     });
   }
@@ -286,7 +328,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final options = _optionsController.text.trim();
 
     if (question.isEmpty) {
-      _showSnack('Masukkan teks pertanyaan terlebih dahulu', isError: true);
+      _showSnack('Tulis atau muat teks pertanyaan terlebih dahulu.', isError: true);
       return;
     }
 
@@ -300,18 +342,47 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
 
     final label = _editorQuestionType == 'Pilihan Ganda' && options.isNotEmpty
-        ? 'Soal + Pilihan Ganda berhasil disalin!'
-        : 'Soal Essay berhasil disalin!';
+        ? 'Pertanyaan beserta pilihan jawaban disalin ke papan klip.'
+        : 'Teks pertanyaan disalin ke papan klip.';
     _showSnack(label);
+  }
+
+  String _sanitizeDashes(String input) {
+    return input.replaceAll(' \u2014 ', ': ').replaceAll('\u2014', ':');
+  }
+
+  String _formattedTodayDate() {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'Mei',
+      'Jun',
+      'Jul',
+      'Agu',
+      'Sep',
+      'Okt',
+      'Nov',
+      'Des',
+    ];
+    final now = DateTime.now();
+    return '${now.day} ${months[now.month - 1]} ${now.year}';
   }
 
   void _showSnack(String message, {bool isError = false}) {
     if (!mounted) return;
+    final p = QuickNotePalette.of(context);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? const Color(0xFFDC2626) : const Color(0xFF2563EB),
-        behavior: SnackBarBehavior.floating,
+        backgroundColor: isError ? p.errorInk : p.inkPrimary,
+        content: Text(
+          _sanitizeDashes(message),
+          style: TextStyle(
+            color: isError ? Colors.white : p.canvas,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
       ),
     );
   }
@@ -332,222 +403,447 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFF5F7FB),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
-        elevation: 0,
-        titleSpacing: 20,
-        title: Row(
+    final p = QuickNotePalette.of(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final isMedium = width >= 600 && width < 960;
+        final isWide = width >= 960;
+        final useSideRail = isMedium || isWide;
+
+        final activePage = IndexedStack(
+          index: _selectedTab,
           children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: const Color(0xFF2563EB),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(Icons.edit_note_rounded, color: Colors.white, size: 20),
-            ),
-            const SizedBox(width: 12),
-            const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'QuickNote',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF0F172A),
-                  ),
-                ),
-                Text(
-                  'AI & Security Testing Simulator',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFF64748B),
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
+            _buildSheetTab(context, isTwoColumn: width >= 720),
+            _buildArchiveTab(context, isTwoColumn: width >= 760),
+            _buildSettingsTab(context, isWide: width >= 720),
           ],
-        ),
-        actions: [
-          Container(
-            margin: const EdgeInsets.only(right: 16),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: _status.serviceRunning
-                  ? const Color(0xFFDCFCE7)
-                  : const Color(0xFFF1F5F9),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+        );
+
+        return Scaffold(
+          backgroundColor: p.canvas,
+          body: SafeArea(
+            child: Column(
               children: [
-                Icon(
-                  Icons.circle,
-                  size: 8,
-                  color: _status.serviceRunning
-                      ? const Color(0xFF16A34A)
-                      : const Color(0xFF94A3B8),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  _status.serviceRunning ? 'Aktif' : 'Standby',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: _status.serviceRunning
-                        ? const Color(0xFF15803D)
-                        : const Color(0xFF475569),
+                _buildEditorialTopBar(context),
+                Expanded(
+                  child: FocusTraversalGroup(
+              child: useSideRail
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        NavigationRail(
+                          selectedIndex: _selectedTab,
+                          onDestinationSelected: (idx) =>
+                              setState(() => _selectedTab = idx),
+                          extended: isWide,
+                          minWidth: 76,
+                          minExtendedWidth: 196,
+                          labelType: isWide
+                              ? NavigationRailLabelType.none
+                              : NavigationRailLabelType.all,
+                          destinations: const [
+                            NavigationRailDestination(
+                              icon: Icon(Icons.description_outlined),
+                              selectedIcon: Icon(Icons.description),
+                              label: Text('Lembar'),
+                            ),
+                            NavigationRailDestination(
+                              icon: Icon(Icons.inventory_2_outlined),
+                              selectedIcon: Icon(Icons.inventory_2),
+                              label: Text('Arsip'),
+                            ),
+                            NavigationRailDestination(
+                              icon: Icon(Icons.tune),
+                              selectedIcon: Icon(Icons.tune),
+                              label: Text('Setelan'),
+                            ),
+                          ],
+                        ),
+                        VerticalDivider(width: 1, thickness: 1, color: p.ruleHairline),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 1020),
+                              child: activePage,
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  : activePage,
                   ),
                 ),
               ],
             ),
           ),
-        ],
-      ),
-      body: IndexedStack(
-        index: _selectedTab,
-        children: [
-          _buildSimulatorTab(),
-          _buildAiSettingsTab(),
-          _buildEditorTab(),
-          _buildHistoryTab(),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        backgroundColor: Colors.white,
-        indicatorColor: const Color(0xFFEFF6FF),
-        selectedIndex: _selectedTab,
-        onDestinationSelected: (index) => setState(() => _selectedTab = index),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.layers_outlined),
-            selectedIcon: Icon(Icons.layers, color: Color(0xFF2563EB)),
-            label: 'Simulator',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.psychology_outlined),
-            selectedIcon: Icon(Icons.psychology, color: Color(0xFF2563EB)),
-            label: 'Pengaturan AI',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.text_snippet_outlined),
-            selectedIcon: Icon(Icons.text_snippet, color: Color(0xFF2563EB)),
-            label: 'Editor & Uji',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.history_outlined),
-            selectedIcon: Icon(Icons.history, color: Color(0xFF2563EB)),
-            label: 'Riwayat',
-          ),
-        ],
-      ),
+          bottomNavigationBar: useSideRail
+              ? null
+              : DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: p.canvas,
+                    border: Border(
+                      top: BorderSide(color: p.ruleHairline, width: 1),
+                    ),
+                  ),
+                  child: NavigationBar(
+                    height: 64,
+                    elevation: 0,
+                    selectedIndex: _selectedTab,
+                    onDestinationSelected: (index) =>
+                        setState(() => _selectedTab = index),
+                    destinations: const [
+                      NavigationDestination(
+                        icon: Icon(Icons.description_outlined),
+                        selectedIcon: Icon(Icons.description),
+                        label: 'Lembar',
+                      ),
+                      NavigationDestination(
+                        icon: Icon(Icons.inventory_2_outlined),
+                        selectedIcon: Icon(Icons.inventory_2),
+                        label: 'Arsip',
+                      ),
+                      NavigationDestination(
+                        icon: Icon(Icons.tune),
+                        selectedIcon: Icon(Icons.tune),
+                        label: 'Setelan',
+                      ),
+                    ],
+                  ),
+                ),
+        );
+      },
     );
   }
 
-  Widget _buildSimulatorTab() {
-    final needsApiKey = _selectedActionMode != 'copy' && !_status.apiKeyConfigured;
-    return RefreshIndicator(
-      onRefresh: _refreshAll,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _buildHeroControlCard(),
-          if (needsApiKey) ...[
-            const SizedBox(height: 12),
-            InkWell(
-              onTap: () => setState(() => _selectedTab = 1),
-              borderRadius: BorderRadius.circular(14),
+  Widget _buildEditorialTopBar(BuildContext context) {
+    final p = QuickNotePalette.of(context);
+    final active = _status.serviceRunning;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.canvas,
+        border: Border(
+          bottom: BorderSide(color: p.ruleHairline, width: 1),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'QuickNote',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: QuickNoteTheme.serifTitle(context, size: 21),
+                  ),
+                  Text(
+                    'Buku catatan · ${_formattedTodayDate()}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: p.inkSecondary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              flex: 0,
               child: Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFEF3C7),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFFFDE68A)),
+                  color: active ? p.readyTint : p.well,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: active ? p.readyInk : p.borderStrong,
+                    width: 1,
+                  ),
                 ),
-                child: const Row(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.key_rounded, color: Color(0xFFB45309), size: 20),
-                    SizedBox(width: 10),
-                    Expanded(
+                    Icon(
+                      active
+                          ? Icons.check_circle_outline
+                          : Icons.bookmark_border,
+                      size: 14,
+                      color: active ? p.readyInk : p.inkSecondary,
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 110),
                       child: Text(
-                        'API Key AI belum diisi. Ketuk di sini untuk mengatur API Key DeepSeek / OpenRouter.',
+                        active ? 'Lencana tampil' : 'Siaga',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: Color(0xFF92400E),
+                          color: active ? p.readyInk : p.inkPrimary,
                         ),
                       ),
                     ),
-                    Icon(Icons.chevron_right, color: Color(0xFFB45309)),
                   ],
                 ),
               ),
             ),
+            const SizedBox(width: 6),
+            Semantics(
+              button: true,
+              label: widget.isDarkMode
+                  ? 'Ganti ke tema kertas terang'
+                  : 'Ganti ke tema malam gelap',
+              child: IconButton(
+                tooltip: widget.isDarkMode
+                    ? 'Tema kertas terang'
+                    : 'Tema malam gelap',
+                onPressed: widget.onToggleTheme,
+                icon: Icon(
+                  widget.isDarkMode
+                      ? Icons.light_mode_outlined
+                      : Icons.dark_mode_outlined,
+                  size: 21,
+                ),
+              ),
+            ),
           ],
-          const SizedBox(height: 16),
-          _buildModeSelectorCard(),
-          const SizedBox(height: 16),
-          _buildPermissionsCard(),
-          const SizedBox(height: 16),
-          _buildTestingGuideCard(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSheetTab(BuildContext context, {required bool isTwoColumn}) {
+    final p = QuickNotePalette.of(context);
+    final bottomKeyboardPad = MediaQuery.viewInsetsOf(context).bottom + 28;
+    final needsApiKey = _selectedActionMode != 'copy' && !_status.apiKeyConfigured;
+
+    return RefreshIndicator(
+      onRefresh: _refreshAll,
+      child: ListView(
+        padding: EdgeInsets.fromLTRB(20, 20, 20, bottomKeyboardPad),
+        children: [
+          _buildFocalAssistBar(context, needsApiKey: needsApiKey),
+          const SizedBox(height: 24),
+          Divider(height: 1, thickness: 1, color: p.ruleHairline),
+          const SizedBox(height: 22),
+          _buildSheetHeaderRow(context),
+          const SizedBox(height: 18),
+          if (isTwoColumn)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: _buildQuestionFieldBlock(context)),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_editorQuestionType == 'Pilihan Ganda') ...[
+                        _buildOptionsFieldBlock(context),
+                        const SizedBox(height: 16),
+                      ],
+                      _buildRawImporterSection(context),
+                    ],
+                  ),
+                ),
+              ],
+            )
+          else ...[
+            _buildQuestionFieldBlock(context),
+            if (_editorQuestionType == 'Pilihan Ganda') ...[
+              const SizedBox(height: 16),
+              _buildOptionsFieldBlock(context),
+            ],
+            const SizedBox(height: 18),
+            _buildRawImporterSection(context),
+          ],
+          const SizedBox(height: 20),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              FilledButton.icon(
+                onPressed: _copyEditorQuestion,
+                icon: const Icon(Icons.content_copy, size: 18),
+                label: Text(
+                  _editorQuestionType == 'Pilihan Ganda'
+                      ? 'Salin Soal & Pilihan'
+                      : 'Salin Teks Pertanyaan',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              OutlinedButton(
+                onPressed: _clearSheet,
+                child: const Text('Kosongkan Lembar'),
+              ),
+            ],
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildHeroControlCard() {
+  Widget _buildFocalAssistBar(BuildContext context, {required bool needsApiKey}) {
+    final p = QuickNotePalette.of(context);
     final active = _status.serviceRunning;
+    final accReady = _status.accessibilityGranted;
+
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: active ? const Color(0xFFBFDBFE) : const Color(0xFFE2E8F0),
-        ),
+        color: p.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: p.borderStrong, width: 1),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: active ? const Color(0xFFEFF6FF) : const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  active ? Icons.bubble_chart : Icons.bubble_chart_outlined,
-                  color: active ? const Color(0xFF2563EB) : const Color(0xFF64748B),
-                ),
-              ),
-              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      active ? 'Floating QuickNote AI Aktif' : 'Floating QuickNote Nonaktif',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF0F172A),
-                      ),
+                      active
+                          ? 'Lencana tangkapan QN sedang tampil'
+                          : 'Lencana tangkapan layar',
+                      style: QuickNoteTheme.serifTitle(context, size: 18),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 4),
                     Text(
                       active
-                          ? 'Buka Bimbel RBS lalu ketuk bubble QN untuk auto-scroll baca soal & eksekusi AI.'
-                          : 'Aktifkan floating overlay dan izin Aksesibilitas untuk simulasi penuh.',
-                      style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+                          ? 'Buka halaman soal atau formulir di aplikasi lain, lalu ketuk lencana QN untuk membaca halaman secara utuh.'
+                          : 'Menampilkan tombol kecil QN di tepi layar tanpa notifikasi aktif dan tanpa ikon perekaman layar.',
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.45,
+                        color: p.inkSecondary,
+                      ),
                     ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (!accReady) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: p.well,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: p.borderStrong, width: 1),
+              ),
+              child: Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.info_outline, size: 18, color: p.inkPrimary),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Izin Aksesibilitas QuickNote belum dinyalakan di pengaturan Android.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: p.inkPrimary,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                OutlinedButton(
+                  onPressed: () => _bridge.requestAccessibilityPermission(),
+                  child: const Text('Buka Izin'),
+                ),
+              ],
+            ),
+            ),
+          ],
+          if (needsApiKey) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: p.errorTint,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: p.errorInk, width: 1),
+              ),
+              child: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.error_outline, size: 18, color: p.errorInk),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Kunci API model belum diisi untuk mode Tanya AI dan Isi Otomatis.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: p.errorInk,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                TextButton(
+                  onPressed: () => setState(() => _selectedTab = 2),
+                  child: const Text('Isi Kunci'),
+                ),
+              ],
+            ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Text(
+            'Tindakan saat lencana diketuk',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: p.inkSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          _EditorialSegmentBar<String>(
+            value: _selectedActionMode,
+            onChanged: _changeActionMode,
+            items: const [
+              (value: 'copy', label: 'Salin Teks'),
+              (value: 'ask_ai', label: 'Tanya AI'),
+              (value: 'auto_answer', label: 'Isi Otomatis'),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _EditorialSegmentBar<String>(
+                  value: _selectedMode,
+                  onChanged: _changeMode,
+                  items: const [
+                    (value: 'auto', label: 'Deteksi Otomatis'),
+                    (value: 'pg', label: 'PG'),
+                    (value: 'essay', label: 'Uraian'),
                   ],
                 ),
               ),
@@ -556,381 +852,48 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
-            height: 48,
-            child: FilledButton.icon(
-              onPressed: _isBusy ? null : _toggleFloatingService,
-              style: FilledButton.styleFrom(
-                backgroundColor: active ? const Color(0xFFDC2626) : const Color(0xFF2563EB),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              icon: Icon(active ? Icons.stop_circle_outlined : Icons.play_arrow_rounded),
-              label: Text(
-                active ? 'Matikan Floating QuickNote' : 'Aktifkan Floating QuickNote',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            ),
+            child: active
+                ? OutlinedButton.icon(
+                    onPressed: _isBusy ? null : _toggleFloatingService,
+                    icon: const Icon(Icons.visibility_off_outlined, size: 18),
+                    label: Text(
+                      _isBusy ? 'Memproses...' : 'Sembunyikan Lencana QN',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  )
+                : FilledButton.icon(
+                    onPressed: _isBusy ? null : _toggleFloatingService,
+                    icon: const Icon(Icons.bookmark_border, size: 18),
+                    label: Text(
+                      _isBusy ? 'Menyiapkan...' : 'Tampilkan Lencana QN',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildModeSelectorCard() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Mode Aksi Floating Panel',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: Color(0xFF0F172A),
-            ),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Bisa diganti kapan saja langsung dari panel mengambang QN di atas Bimbel RBS.',
-            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-          ),
-          const SizedBox(height: 10),
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(value: 'copy', label: Text('Salin')),
-              ButtonSegment(value: 'ask_ai', label: Text('Tanya AI')),
-              ButtonSegment(value: 'auto_answer', label: Text('Auto-Jawab')),
-            ],
-            selected: {_selectedActionMode},
-            onSelectionChanged: (values) => _changeActionMode(values.first),
-          ),
-          const SizedBox(height: 16),
-          const Text(
-            'Deteksi Tipe Soal',
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: Color(0xFF0F172A),
-            ),
-          ),
-          const SizedBox(height: 8),
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(value: 'auto', label: Text('Auto'), icon: Icon(Icons.auto_awesome, size: 16)),
-              ButtonSegment(value: 'pg', label: Text('PG'), icon: Icon(Icons.checklist, size: 16)),
-              ButtonSegment(value: 'essay', label: Text('Essay'), icon: Icon(Icons.notes, size: 16)),
-            ],
-            selected: {_selectedMode},
-            onSelectionChanged: (values) => _changeMode(values.first),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPermissionsCard() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Izin Sistem Android',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: Color(0xFF0F172A),
-            ),
-          ),
-          const SizedBox(height: 12),
-          _PermissionRow(
-            title: 'Tampil di Atas Aplikasi',
-            subtitle: 'SYSTEM_ALERT_WINDOW untuk floating bubble QN',
-            granted: _status.overlayGranted,
-            buttonLabel: 'Beri Izin',
-            onTap: () async {
-              await _bridge.requestOverlayPermission();
-              await _refreshAll();
-            },
-          ),
-          const Divider(height: 20, color: Color(0xFFF1F5F9)),
-          _PermissionRow(
-            title: 'Aksesibilitas (Auto-Scroll & Auto-Jawab)',
-            subtitle: 'Wajib untuk baca opsi B–E di bawah layar & klik/isi jawaban otomatis',
-            granted: _status.accessibilityGranted,
-            buttonLabel: 'Aktifkan',
-            onTap: () async {
-              await _bridge.requestAccessibilityPermission();
-            },
-          ),
-          const Divider(height: 20, color: Color(0xFFF1F5F9)),
-          _PermissionRow(
-            title: 'Notifikasi Layanan',
-            subtitle: 'Foreground service Android 13+',
-            granted: _status.notificationGranted,
-            buttonLabel: 'Izinkan',
-            onTap: () async {
-              await _bridge.requestNotificationPermission();
-              await _refreshAll();
-            },
-          ),
-          const Divider(height: 20, color: Color(0xFFF1F5F9)),
-          _PermissionRow(
-            title: 'Screen Capture (OCR & Vision)',
-            subtitle: 'MediaProjection untuk memotret halaman soal & gambar',
-            granted: _status.mediaProjectionReady,
-            buttonLabel: 'Aktifkan',
-            onTap: _requestMediaProjection,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTestingGuideCard() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFFEFF6FF),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFBFDBFE)),
-      ),
-      child: const Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.shield_outlined, size: 18, color: Color(0xFF1D4ED8)),
-              SizedBox(width: 8),
-              Text(
-                'Alur Simulasi Auto-Scroll & Auto-Jawab',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF1E3A8A),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: 8),
-          Text(
-            '1. Aktifkan izin Aksesibilitas ("QuickNote Testing Assistant") untuk fitur auto-scroll & auto-jawab.\n'
-            '2. Isi API Key provider pihak ketiga (misal OpenRouter) di tab Pengaturan AI.\n'
-            '3. Buka aplikasi apa pun (Bimbel RBS, Chrome / Google Form, dll.) → ketuk bubble QN → pilih "Salin", "Tanya AI", atau "Auto-Jawab".\n'
-            '4. QuickNote otomatis menyesuaikan dengan layar aktif yang sedang kamu buka.',
-            style: TextStyle(fontSize: 12, height: 1.5, color: Color(0xFF1E40AF)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAiSettingsTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
+  Widget _buildSheetHeaderRow(BuildContext context) {
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 10,
       children: [
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Preset Provider Pihak Ketiga',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF0F172A),
-                ),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Gunakan OpenRouter agar 1 API Key bisa memakai DeepSeek (super murah untuk soal teks) sekaligus model Vision murah saat ada soal bergambar.',
-                style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: () => _applyProviderPreset(
-                      baseUrl: 'https://openrouter.ai/api/v1',
-                      textModel: 'deepseek/deepseek-chat',
-                      visionModel: 'google/gemini-2.5-flash',
-                      routing: 'hybrid',
-                    ),
-                    icon: const Icon(Icons.bolt, size: 16),
-                    label: const Text('OpenRouter (DeepSeek + Gemini Flash)'),
-                  ),
-                  OutlinedButton(
-                    onPressed: () => _applyProviderPreset(
-                      baseUrl: 'https://openrouter.ai/api/v1',
-                      textModel: 'deepseek/deepseek-chat',
-                      visionModel: 'qwen/qwen2.5-vl-72b-instruct',
-                      routing: 'hybrid',
-                    ),
-                    child: const Text('OpenRouter (DeepSeek + Qwen-VL)'),
-                  ),
-                  OutlinedButton(
-                    onPressed: () => _applyProviderPreset(
-                      baseUrl: 'https://api.deepseek.com/v1',
-                      textModel: 'deepseek-chat',
-                      visionModel: '',
-                      routing: 'text_only',
-                    ),
-                    child: const Text('DeepSeek Direct (Teks Saja)'),
-                  ),
-                ],
-              ),
-            ],
-          ),
+        Text(
+          'Lembar Catatan',
+          style: QuickNoteTheme.serifTitle(context, size: 20),
         ),
-        const SizedBox(height: 16),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Konfigurasi API & Model',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF0F172A),
-                ),
-              ),
-              const SizedBox(height: 14),
-              _buildLabeledField(
-                label: 'Base URL (OpenAI-Compatible)',
-                controller: _baseUrlController,
-                hint: 'https://openrouter.ai/api/v1',
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'API Key',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
-              ),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _apiKeyController,
-                obscureText: _obscureApiKey,
-                decoration: InputDecoration(
-                  hintText: 'sk-or-v1-... atau sk-...',
-                  filled: true,
-                  fillColor: const Color(0xFFF8FAFC),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                  ),
-                  suffixIcon: IconButton(
-                    icon: Icon(_obscureApiKey ? Icons.visibility_off : Icons.visibility, size: 19),
-                    onPressed: () => setState(() => _obscureApiKey = !_obscureApiKey),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              _buildLabeledField(
-                label: 'Model Teks (Soal Teks Murah)',
-                controller: _textModelController,
-                hint: 'deepseek/deepseek-chat',
-              ),
-              const SizedBox(height: 12),
-              _buildLabeledField(
-                label: 'Model Vision (Soal Bergambar / Grafik / Rumus)',
-                controller: _visionModelController,
-                hint: 'google/gemini-2.5-flash',
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                'Strategi Penanganan Gambar',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'hybrid', label: Text('Hybrid Auto')),
-                  ButtonSegment(value: 'always_vision', label: Text('Selalu Vision')),
-                  ButtonSegment(value: 'text_only', label: Text('Teks Saja')),
-                ],
-                selected: {_visionRouting},
-                onSelectionChanged: (v) => setState(() => _visionRouting = v.first),
-              ),
-              if (_aiTestMessage != null) ...[
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: _aiTestSuccess ? const Color(0xFFDCFCE7) : const Color(0xFFFEF2F2),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    _aiTestMessage!,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: _aiTestSuccess ? const Color(0xFF15803D) : const Color(0xFFDC2626),
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _isTestingAi ? null : _testAiConnection,
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(46),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      icon: _isTestingAi
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.wifi_tethering, size: 18),
-                      label: Text(_isTestingAi ? 'Menguji...' : 'Tes Koneksi'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: () => _saveAiSettings(),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFF2563EB),
-                        minimumSize: const Size.fromHeight(46),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      icon: const Icon(Icons.save_outlined, size: 18),
-                      label: const Text('Simpan'),
-                    ),
-                  ),
-                ],
-              ),
+        SizedBox(
+          width: 240,
+          child: _EditorialSegmentBar<String>(
+            value: _editorQuestionType,
+            onChanged: (val) => setState(() => _editorQuestionType = val),
+            items: const [
+              (value: 'Pilihan Ganda', label: 'Pilihan Ganda'),
+              (value: 'Essay', label: 'Uraian'),
             ],
           ),
         ),
@@ -938,236 +901,140 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildLabeledField({
-    required String label,
-    required TextEditingController controller,
-    required String hint,
-  }) {
+  Widget _buildQuestionFieldBlock(BuildContext context) {
+    final p = QuickNotePalette.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          label,
-          style: const TextStyle(
-            fontSize: 12.5,
+          'Teks Pertanyaan atau Catatan',
+          style: TextStyle(
+            fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: Color(0xFF334155),
+            color: p.inkPrimary,
           ),
         ),
         const SizedBox(height: 6),
         TextField(
-          controller: controller,
-          decoration: InputDecoration(
-            hintText: hint,
-            filled: true,
-            fillColor: const Color(0xFFF8FAFC),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-            ),
+          controller: _questionController,
+          maxLines: 6,
+          style: TextStyle(fontSize: 14.5, height: 1.5, color: p.inkPrimary),
+          decoration: const InputDecoration(
+            hintText: 'Tulis catatan atau muat hasil tangkapan soal di sini...',
           ),
         ),
       ],
     );
   }
 
-  Widget _buildEditorTab() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0xFFE2E8F0)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Uji Parser OCR (PG vs Essay)',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF0F172A),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Tempel teks mentah hasil OCR atau muat contoh untuk memverifikasi pemisahan soal dan pilihan ganda.',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _rawOcrController,
-                  maxLines: 4,
-                  decoration: InputDecoration(
-                    hintText: 'Tempel teks OCR mentah di sini...',
-                    filled: true,
-                    fillColor: const Color(0xFFF8FAFC),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.tonalIcon(
-                      onPressed: _parseRawTextIntoEditor,
-                      icon: const Icon(Icons.auto_fix_high, size: 16),
-                      label: const Text('Auto Parse'),
-                    ),
-                    OutlinedButton(
-                      onPressed: () => _loadSample(true),
-                      child: const Text('Contoh PG'),
-                    ),
-                    OutlinedButton(
-                      onPressed: () => _loadSample(false),
-                      child: const Text('Contoh Essay'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+  Widget _buildOptionsFieldBlock(BuildContext context) {
+    final p = QuickNotePalette.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Daftar Pilihan Jawaban (A sampai E)',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: p.inkPrimary,
           ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0xFFE2E8F0)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Jenis Soal',
-                  style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
-                ),
-                const SizedBox(height: 10),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'Pilihan Ganda', label: Text('Pilihan Ganda')),
-                    ButtonSegment(value: 'Essay', label: Text('Essay')),
-                  ],
-                  selected: {_editorQuestionType},
-                  onSelectionChanged: (values) {
-                    setState(() => _editorQuestionType = values.first);
-                  },
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Pertanyaan',
-                  style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _questionController,
-                  maxLines: 5,
-                  decoration: InputDecoration(
-                    hintText: 'Masukkan teks pertanyaan...',
-                    filled: true,
-                    fillColor: const Color(0xFFF8FAFC),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                    ),
-                  ),
-                ),
-                if (_editorQuestionType == 'Pilihan Ganda') ...[
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Pilihan Jawaban',
-                    style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _optionsController,
-                    maxLines: 5,
-                    decoration: InputDecoration(
-                      hintText: 'A. Jawaban pertama\nB. Jawaban kedua\nC. Jawaban ketiga',
-                      filled: true,
-                      fillColor: const Color(0xFFF8FAFC),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: double.infinity,
-                  height: 50,
-                  child: FilledButton.icon(
-                    onPressed: _copyEditorQuestion,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF2563EB),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    icon: const Icon(Icons.copy_rounded),
-                    label: Text(
-                      _editorQuestionType == 'Pilihan Ganda'
-                          ? 'Salin Soal + Pilihan Ganda'
-                          : 'Salin Soal Essay',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _optionsController,
+          maxLines: 6,
+          style: TextStyle(fontSize: 14, height: 1.5, color: p.inkPrimary),
+          decoration: const InputDecoration(
+            hintText: 'A. Pilihan pertama\nB. Pilihan kedua\nC. Pilihan ketiga',
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
-  Widget _buildHistoryTab() {
-    if (_history.isEmpty) {
+  Widget _buildRawImporterSection(BuildContext context) {
+    final p = QuickNotePalette.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        OutlinedButton.icon(
+          onPressed: () => setState(() => _showRawImporter = !_showRawImporter),
+          icon: Icon(
+            _showRawImporter ? Icons.expand_less : Icons.expand_more,
+            size: 18,
+          ),
+          label: Text(
+            _showRawImporter
+                ? 'Tutup pengurai teks mentah'
+                : 'Uji pengurai dari teks OCR mentah',
+          ),
+        ),
+        if (_showRawImporter) ...[
+          const SizedBox(height: 12),
+          Text(
+            'Teks Mentah Hasil OCR',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: p.inkPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _rawOcrController,
+            maxLines: 4,
+            style: TextStyle(fontSize: 13.5, height: 1.45, color: p.inkPrimary),
+            decoration: const InputDecoration(
+              hintText: 'Tempel teks tangkapan layar yang belum rapi di sini...',
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: _parseRawTextIntoEditor,
+                child: const Text('Pisahkan Soal & Opsi'),
+              ),
+              OutlinedButton(
+                onPressed: () => _loadSample(true),
+                child: const Text('Muat Sampel PG'),
+              ),
+              OutlinedButton(
+                onPressed: () => _loadSample(false),
+                child: const Text('Muat Sampel Uraian'),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildArchiveTab(BuildContext context, {required bool isTwoColumn}) {
+    final p = QuickNotePalette.of(context);
+
+    if (_isLoadingInitial) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(32),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEFF6FF),
-                  borderRadius: BorderRadius.circular(20),
+              SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  color: p.accentText,
                 ),
-                child: const Icon(Icons.fact_check_outlined, size: 36, color: Color(0xFF2563EB)),
               ),
               const SizedBox(height: 14),
-              const Text(
-                'Belum Ada Riwayat Pengujian',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF0F172A),
-                ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'Hasil auto-scroll scan dan jawaban AI saat menguji Bimbel RBS akan tercatat otomatis di sini.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+              Text(
+                'Memuat arsip tangkapan catatan...',
+                style: TextStyle(fontSize: 14, color: p.inkSecondary),
               ),
             ],
           ),
@@ -1175,231 +1042,787 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     }
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          child: Row(
+    if (_loadError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
+              Icon(Icons.error_outline, size: 32, color: p.errorInk),
+              const SizedBox(height: 12),
               Text(
-                '${_history.length} Hasil Simulasi',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF0F172A),
-                ),
+                'Arsip gagal dimuat',
+                style: QuickNoteTheme.serifTitle(context, size: 19),
               ),
-              const Spacer(),
-              TextButton.icon(
-                onPressed: () async {
-                  await _bridge.clearHistory();
-                  await _loadHistory();
-                },
-                icon: const Icon(Icons.delete_outline, size: 18, color: Color(0xFFDC2626)),
-                label: const Text('Hapus', style: TextStyle(color: Color(0xFFDC2626))),
+              const SizedBox(height: 6),
+              Text(
+                _loadError!,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: p.inkSecondary),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: _initLoad,
+                child: const Text('Muat Ulang Arsip'),
               ),
             ],
           ),
         ),
-        Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: _history.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 12),
-            itemBuilder: (context, index) {
-              final item = _history[index];
-              final isBlocked = item.flagSecureBlocked;
-              final badgeColor =
-                  isBlocked ? const Color(0xFFFEF2F2) : const Color(0xFFEFF6FF);
-              final badgeFg =
-                  isBlocked ? const Color(0xFFDC2626) : const Color(0xFF1D4ED8);
-              final time = DateTime.fromMillisecondsSinceEpoch(item.timestamp);
-              final timeLabel =
-                  '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}:${time.second.toString().padLeft(2, '0')}';
+      );
+    }
 
-              return Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
+    if (_history.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Arsip catatan masih kosong',
+                  style: QuickNoteTheme.serifTitle(context, size: 22),
                 ),
+                const SizedBox(height: 8),
+                Text(
+                  'Setiap halaman yang kamu pindai lewat lencana QN akan tersimpan di halaman ini beserta jawaban modelnya.',
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.5,
+                    color: p.inkSecondary,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                FilledButton.icon(
+                  onPressed: () => setState(() => _selectedTab = 0),
+                  icon: const Icon(Icons.description_outlined, size: 18),
+                  label: const Text('Buka Lembar Utama'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
+          child: Row(
+            children: [
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: badgeColor,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            isBlocked ? 'FLAG_SECURE Terdeteksi' : item.detectedType,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: badgeFg,
-                            ),
-                          ),
-                        ),
-                        if (item.autoActionStatus.isNotEmpty && !isBlocked) ...[
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              '• ${item.autoActionStatus}',
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFF15803D),
-                              ),
-                            ),
-                          ),
-                        ],
-                        const Spacer(),
-                        Text(
-                          timeLabel,
-                          style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
-                        ),
-                      ],
-                    ),
-                    if (item.aiAnswer.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEFF6FF),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          'Jawaban AI: ${item.aiAnswer}',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF1E3A8A),
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 8),
                     Text(
-                      isBlocked
-                          ? 'Layar menghasilkan frame hitam penuh (anti-capture aktif).'
-                          : (item.formattedText.isEmpty
-                              ? 'Soal dibaca melalui gambar Vision AI.'
-                              : item.formattedText),
-                      maxLines: 4,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        height: 1.4,
-                        color: Color(0xFF1E293B),
-                      ),
+                      'Arsip Tangkapan',
+                      style: QuickNoteTheme.serifTitle(context, size: 20),
                     ),
-                    if (!isBlocked && (item.formattedText.isNotEmpty || item.aiAnswer.isNotEmpty)) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          if (item.formattedText.isNotEmpty)
-                            TextButton.icon(
-                              onPressed: () => _loadRecordIntoEditor(item),
-                              icon: const Icon(Icons.edit_outlined, size: 16),
-                              label: const Text('Edit'),
-                            ),
-                          const SizedBox(width: 6),
-                          FilledButton.tonalIcon(
-                            onPressed: () async {
-                              final toCopy = item.formattedText.isNotEmpty
-                                  ? item.formattedText
-                                  : item.aiAnswer;
-                              await Clipboard.setData(ClipboardData(text: toCopy));
-                              _showSnack('Disalin ke clipboard');
-                            },
-                            icon: const Icon(Icons.copy, size: 16),
-                            label: const Text('Salin'),
-                          ),
-                        ],
-                      ),
-                    ],
+                    Text(
+                      '${_history.length} entri tersimpan di perangkat ini',
+                      style: TextStyle(fontSize: 12.5, color: p.inkSecondary),
+                    ),
                   ],
                 ),
-              );
-            },
+              ),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  await _bridge.clearHistory();
+                  await _loadHistory();
+                  _showSnack('Seluruh arsip tangkapan dihapus.');
+                },
+                icon: Icon(Icons.delete_outline, size: 18, color: p.errorInk),
+                label: Text(
+                  'Kosongkan Arsip',
+                  style: TextStyle(color: p.errorInk, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
           ),
+        ),
+        Divider(height: 1, thickness: 1, color: p.ruleHairline),
+        Expanded(
+          child: isTwoColumn
+              ? GridView.builder(
+                  padding: const EdgeInsets.all(20),
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 480,
+                    mainAxisExtent: 265,
+                    crossAxisSpacing: 20,
+                    mainAxisSpacing: 16,
+                  ),
+                  itemCount: _history.length,
+                  itemBuilder: (context, index) => _buildArchiveEntry(
+                    context,
+                    index: index,
+                    item: _history[index],
+                    boxed: true,
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  itemCount: _history.length,
+                  separatorBuilder: (_, _) =>
+                      Divider(height: 24, thickness: 1, color: p.ruleHairline),
+                  itemBuilder: (context, index) => _buildArchiveEntry(
+                    context,
+                    index: index,
+                    item: _history[index],
+                    boxed: false,
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildArchiveEntry(
+    BuildContext context, {
+    required int index,
+    required CaptureRecord item,
+    required bool boxed,
+  }) {
+    final p = QuickNotePalette.of(context);
+    final isBlocked = item.flagSecureBlocked;
+    final time = DateTime.fromMillisecondsSinceEpoch(item.timestamp);
+    final timeLabel =
+        '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+    final indexLabel = (index + 1).toString().padLeft(2, '0');
+    final cleanAnswer = _sanitizeDashes(item.aiAnswer);
+
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              indexLabel,
+              style: QuickNoteTheme.serifTitle(context, size: 16),
+            ),
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: isBlocked ? p.errorTint : p.well,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: isBlocked ? p.errorInk : p.borderStrong,
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isBlocked
+                        ? Icons.lock_outline
+                        : Icons.description_outlined,
+                    size: 13,
+                    color: isBlocked ? p.errorInk : p.inkPrimary,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    isBlocked ? 'Terkunci FLAG_SECURE' : item.detectedType,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: isBlocked ? p.errorInk : p.inkPrimary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (item.autoActionStatus.isNotEmpty && !isBlocked) ...[
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  _sanitizeDashes(item.autoActionStatus),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: p.readyInk,
+                  ),
+                ),
+              ),
+            ],
+            const Spacer(),
+            Text(
+              timeLabel,
+              style: TextStyle(fontSize: 12, color: p.inkSecondary),
+            ),
+          ],
+        ),
+        if (cleanAnswer.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: p.accentTint,
+              borderRadius: BorderRadius.circular(6),
+              border: Border(
+                left: BorderSide(color: p.accentText, width: 3),
+              ),
+            ),
+            child: Text(
+              'Jawaban: $cleanAnswer',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+                color: p.accentOnTint,
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Text(
+          isBlocked
+              ? 'Aplikasi tujuan memblokir tangkapan layar menggunakan proteksi FLAG_SECURE.'
+              : (item.formattedText.isEmpty
+                  ? 'Isi soal diproses langsung dari gambar layar.'
+                  : item.formattedText),
+          maxLines: boxed ? 3 : 4,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 13.5,
+            height: 1.45,
+            color: p.inkPrimary,
+          ),
+        ),
+        if (!isBlocked && (item.formattedText.isNotEmpty || cleanAnswer.isNotEmpty)) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (item.formattedText.isNotEmpty)
+                OutlinedButton(
+                  onPressed: () => _loadRecordIntoEditor(item),
+                  child: const Text('Buka di Lembar'),
+                ),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final toCopy = item.formattedText.isNotEmpty
+                      ? item.formattedText
+                      : cleanAnswer;
+                  await Clipboard.setData(ClipboardData(text: toCopy));
+                  _showSnack('Teks arsip disalin ke papan klip.');
+                },
+                icon: const Icon(Icons.content_copy, size: 16),
+                label: const Text('Salin'),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+
+    if (!boxed) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: content,
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.borderStrong, width: 1),
+      ),
+      child: content,
+    );
+  }
+
+  Widget _buildSettingsTab(BuildContext context, {required bool isWide}) {
+    final p = QuickNotePalette.of(context);
+    final bottomKeyboardPad = MediaQuery.viewInsetsOf(context).bottom + 28;
+    final accGranted = _status.accessibilityGranted;
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(20, 20, 20, bottomKeyboardPad),
+      children: [
+        Text(
+          'Izin Layanan Android',
+          style: QuickNoteTheme.serifTitle(context, size: 20),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'QuickNote cukup memakai satu layanan Aksesibilitas untuk lencana mengambang, tangkapan layar instan, gulir otomatis, dan pengisian jawaban.',
+          style: TextStyle(fontSize: 13.5, height: 1.45, color: p.inkSecondary),
+        ),
+        const SizedBox(height: 14),
+        Wrap(
+          spacing: 12,
+          runSpacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  accGranted ? Icons.check_circle_outline : Icons.error_outline,
+                  size: 20,
+                  color: accGranted ? p.readyInk : p.inkSecondary,
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    accGranted
+                        ? 'Layanan Aksesibilitas QuickNote sudah aktif'
+                        : 'Layanan Aksesibilitas QuickNote belum aktif',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: p.inkPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            OutlinedButton(
+              onPressed: () => _bridge.requestAccessibilityPermission(),
+              child: Text(accGranted ? 'Kelola Izin' : 'Buka Setelan Izin'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        Divider(height: 1, thickness: 1, color: p.ruleHairline),
+        const SizedBox(height: 22),
+        Text(
+          'Paket Penyedia Cepat',
+          style: QuickNoteTheme.serifTitle(context, size: 19),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Pilih salah satu konfigurasi OpenAI-compatible di bawah ini untuk mengisi alamat endpoint dan nama model secara otomatis.',
+          style: TextStyle(fontSize: 13, height: 1.45, color: p.inkSecondary),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton(
+              onPressed: () => _applyProviderPreset(
+                baseUrl: 'https://openrouter.ai/api/v1',
+                textModel: 'deepseek/deepseek-chat',
+                visionModel: 'google/gemini-2.5-flash',
+                routing: 'hybrid',
+              ),
+              child: const Text('OpenRouter (DeepSeek + Gemini Flash)'),
+            ),
+            OutlinedButton(
+              onPressed: () => _applyProviderPreset(
+                baseUrl: 'https://openrouter.ai/api/v1',
+                textModel: 'deepseek/deepseek-chat',
+                visionModel: 'qwen/qwen2.5-vl-72b-instruct',
+                routing: 'hybrid',
+              ),
+              child: const Text('OpenRouter (DeepSeek + Qwen-VL)'),
+            ),
+            OutlinedButton(
+              onPressed: () => _applyProviderPreset(
+                baseUrl: 'https://api.deepseek.com/v1',
+                textModel: 'deepseek-chat',
+                visionModel: '',
+                routing: 'text_only',
+              ),
+              child: const Text('DeepSeek Resmi (Khusus Teks)'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: p.borderStrong, width: 1),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Kredensial & Rute Model',
+                style: QuickNoteTheme.serifTitle(context, size: 18),
+              ),
+              const SizedBox(height: 16),
+              if (isWide)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: _buildLabeledField(
+                        context,
+                        label: 'Alamat Endpoint API',
+                        controller: _baseUrlController,
+                        hint: 'https://openrouter.ai/api/v1',
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(child: _buildApiKeyField(context)),
+                  ],
+                )
+              else ...[
+                _buildLabeledField(
+                  context,
+                  label: 'Alamat Endpoint API',
+                  controller: _baseUrlController,
+                  hint: 'https://openrouter.ai/api/v1',
+                ),
+                const SizedBox(height: 14),
+                _buildApiKeyField(context),
+              ],
+              const SizedBox(height: 14),
+              if (isWide)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: _buildLabeledField(
+                        context,
+                        label: 'Model Teks Utama',
+                        controller: _textModelController,
+                        hint: 'deepseek/deepseek-chat',
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: _buildLabeledField(
+                        context,
+                        label: 'Model Pembaca Gambar',
+                        controller: _visionModelController,
+                        hint: 'google/gemini-2.5-flash',
+                      ),
+                    ),
+                  ],
+                )
+              else ...[
+                _buildLabeledField(
+                  context,
+                  label: 'Model Teks Utama',
+                  controller: _textModelController,
+                  hint: 'deepseek/deepseek-chat',
+                ),
+                const SizedBox(height: 14),
+                _buildLabeledField(
+                  context,
+                  label: 'Model Pembaca Gambar',
+                  controller: _visionModelController,
+                  hint: 'google/gemini-2.5-flash',
+                ),
+              ],
+              const SizedBox(height: 16),
+              Text(
+                'Perlakuan Soal Bergambar',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: p.inkPrimary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _EditorialSegmentBar<String>(
+                value: _visionRouting,
+                onChanged: (v) => setState(() => _visionRouting = v),
+                items: const [
+                  (value: 'hybrid', label: 'Otomatis'),
+                  (value: 'always_vision', label: 'Selalu Gambar'),
+                  (value: 'text_only', label: 'Hanya Teks'),
+                ],
+              ),
+              if (_isTestingAi) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.well,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: p.borderStrong, width: 1),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: p.accentText,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Menghubungi endpoint model untuk menguji kredensial...',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: p.inkPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else if (_aiTestMessage != null) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: _aiTestSuccess ? p.readyTint : p.errorTint,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: _aiTestSuccess ? p.readyInk : p.errorInk,
+                      width: 1,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _aiTestSuccess
+                            ? Icons.check_circle_outline
+                            : Icons.error_outline,
+                        size: 18,
+                        color: _aiTestSuccess ? p.readyInk : p.errorInk,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _aiTestMessage!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: _aiTestSuccess ? p.readyInk : p.errorInk,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  FilledButton(
+                    onPressed: _saveAiSettings,
+                    child: const Text(
+                      'Simpan Setelan',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  OutlinedButton(
+                    onPressed: _isTestingAi ? null : _testAiConnection,
+                    child: const Text('Uji Sambungan API'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildApiKeyField(BuildContext context) {
+    final p = QuickNotePalette.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Kunci API Penyedia',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: p.inkPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _apiKeyController,
+          obscureText: _obscureApiKey,
+          style: TextStyle(fontSize: 14, color: p.inkPrimary),
+          decoration: InputDecoration(
+            hintText: 'Masukkan kunci rahasia API penyedia',
+            suffixIcon: Semantics(
+              button: true,
+              label: _obscureApiKey
+                  ? 'Tampilkan karakter kunci API'
+                  : 'Sembunyikan karakter kunci API',
+              child: IconButton(
+                tooltip: _obscureApiKey
+                    ? 'Tampilkan kunci API'
+                    : 'Sembunyikan kunci API',
+                icon: Icon(
+                  _obscureApiKey
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  size: 19,
+                ),
+                onPressed: () =>
+                    setState(() => _obscureApiKey = !_obscureApiKey),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLabeledField(
+    BuildContext context, {
+    required String label,
+    required TextEditingController controller,
+    required String hint,
+  }) {
+    final p = QuickNotePalette.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: p.inkPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: controller,
+          style: TextStyle(fontSize: 14, color: p.inkPrimary),
+          decoration: InputDecoration(hintText: hint),
         ),
       ],
     );
   }
 }
 
-class _PermissionRow extends StatelessWidget {
-  const _PermissionRow({
-    required this.title,
-    required this.subtitle,
-    required this.granted,
-    required this.buttonLabel,
-    required this.onTap,
+class _EditorialSegmentBar<T> extends StatelessWidget {
+  const _EditorialSegmentBar({
+    required this.value,
+    required this.items,
+    required this.onChanged,
   });
 
-  final String title;
-  final String subtitle;
-  final bool granted;
-  final String buttonLabel;
-  final VoidCallback onTap;
+  final T value;
+  final List<({T value, String label})> items;
+  final ValueChanged<T> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(
-          granted ? Icons.check_circle : Icons.radio_button_unchecked,
-          color: granted ? const Color(0xFF16A34A) : const Color(0xFF94A3B8),
-          size: 22,
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFF0F172A),
-                ),
+    final p = QuickNotePalette.of(context);
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: p.well,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: p.borderStrong, width: 1),
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const SizedBox(width: 4),
+            Expanded(
+              child: _SegmentOptionButton(
+                label: items[i].label,
+                selected: items[i].value == value,
+                onTap: () => onChanged(items[i].value),
               ),
-              Text(
-                subtitle,
-                style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SegmentOptionButton extends StatefulWidget {
+  const _SegmentOptionButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_SegmentOptionButton> createState() => _SegmentOptionButtonState();
+}
+
+class _SegmentOptionButtonState extends State<_SegmentOptionButton> {
+  bool _focused = false;
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = QuickNotePalette.of(context);
+    return Semantics(
+      button: true,
+      selected: widget.selected,
+      label: widget.label,
+      child: FocusableActionDetector(
+        mouseCursor: SystemMouseCursors.click,
+        onShowFocusHighlight: (v) => setState(() => _focused = v),
+        onShowHoverHighlight: (v) => setState(() => _hovered = v),
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onTap();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            decoration: BoxDecoration(
+              color: widget.selected
+                  ? p.surface
+                  : (_hovered ? p.surface.withValues(alpha: 0.5) : Colors.transparent),
+              borderRadius: BorderRadius.circular(6),
+              border: _focused
+                  ? Border.all(color: p.accentText, width: 2)
+                  : (widget.selected
+                      ? Border.all(color: p.borderStrong, width: 1)
+                      : null),
+            ),
+            child: Text(
+              widget.label,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.2,
+                fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
+                color: widget.selected ? p.inkPrimary : p.inkSecondary,
               ),
-            ],
+            ),
           ),
         ),
-        const SizedBox(width: 8),
-        if (granted)
-          const Text(
-            'Aktif',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: Color(0xFF16A34A),
-            ),
-          )
-        else
-          OutlinedButton(
-            onPressed: onTap,
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: Text(buttonLabel, style: const TextStyle(fontSize: 12)),
-          ),
-      ],
+      ),
     );
   }
 }

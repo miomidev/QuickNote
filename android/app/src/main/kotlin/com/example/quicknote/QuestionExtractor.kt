@@ -97,7 +97,7 @@ object QuestionExtractor {
 
     private val navTokenCleanupRegex = Regex("""^[<>«»←→‹›•\-_|\s]+|[<>«»←→‹›•\-_|\s]+$""")
     private val navPhraseRegex = Regex(
-        """^(?:sebelumnya|berikutnya|selanjutnya|ragu(?:-ragu)?|selesai|lewati|kembali|kirim(?:\s+jawaban)?|submit|next|back|clear\s+form|kosongkan\s+formulir|jawaban\s+anda|your\s+answer|teks\s+jawaban\s+(?:singkat|panjang)|\*\s*menunjukkan\s+pertanyaan.*|\*\s*indicates\s+required.*|jangan\s+pernah\s+mengirimkan\s+sandi.*|google\s+formulir|google\s+forms|simpan(?:\s+jawaban)?|kumpulkan|lihat\s+pembahasan|pembahasan|tandai(?:\s+soal)?|sebelumnya\s+(?:berikutnya|selanjutnya|selesai)|(?:ragu(?:-ragu)?\s+)?(?:berikutnya|selanjutnya))$""",
+        """^(?:sebelumnya|berikutnya|selanjutnya|ragu(?:-ragu)?|soal\s+\d+\s+(?:dari|/)\s+\d+(?:\s+\S?\s*ragu(?:-ragu)?)?|selesai|lewati|kembali|kirim(?:\s+jawaban)?|submit|next|back|clear\s+form|kosongkan\s+formulir|jawaban\s+anda|your\s+answer|teks\s+jawaban\s+(?:singkat|panjang)|\*\s*menunjukkan\s+pertanyaan.*|\*\s*indicates\s+required.*|jangan\s+pernah\s+mengirimkan\s+sandi.*|google\s+formulir|google\s+forms|simpan(?:\s+jawaban)?|kumpulkan|lihat\s+pembahasan|pembahasan|tandai(?:\s+soal)?|sebelumnya\s+(?:berikutnya|selanjutnya|selesai)|(?:ragu(?:-ragu)?\s+)?(?:berikutnya|selanjutnya))$""",
         RegexOption.IGNORE_CASE
     )
     private val browserUrlBarRegex = Regex(
@@ -289,7 +289,6 @@ object QuestionExtractor {
         val safeWidth = max(1, screenWidth)
         val safeHeight = max(1, screenHeight)
 
-        // 1. Detect top status bar & pinned exam AppBar (e.g. timer "01:16" row)
         var headerCutoffY = (safeHeight * 0.048).toInt()
         val maxHeaderScanY = (safeHeight * 0.16).toInt()
         val bottomFooterStartY = (safeHeight * 0.89).toInt()
@@ -311,7 +310,6 @@ object QuestionExtractor {
         val badges = mutableListOf<BadgeCandidate>()
         val segments = mutableListOf<OcrSegment>()
 
-        // 2. Collect badges and content segments
         for (block in visionText.textBlocks) {
             for (line in block.lines) {
                 val box = line.boundingBox ?: continue
@@ -418,7 +416,6 @@ object QuestionExtractor {
             )
         }
 
-        // 3. Merge segments on the same horizontal row
         segments.sortWith(compareBy<OcrSegment> { it.top }.thenBy { it.left })
         val rowGroups = mutableListOf<MutableList<OcrSegment>>()
         for (seg in segments) {
@@ -463,7 +460,6 @@ object QuestionExtractor {
             )
         }
 
-        // 4. Cluster ContentRows into VisualCards (paragraphs / option cards)
         val cards = mutableListOf<VisualCard>()
         for (row in rows) {
             if (cards.isEmpty()) {
@@ -490,8 +486,6 @@ object QuestionExtractor {
             }
         }
 
-        // 5. Assign option letters to VisualCards
-        // Pass 1: Explicit inline prefix (e.g., "A. Mitokondria" or "(B) Kloroplas")
         for (card in cards) {
             val firstText = card.rows.first().text
             val match = explicitOptionPrefixRegex.matchEntire(firstText)
@@ -506,7 +500,7 @@ object QuestionExtractor {
             }
         }
 
-        // Pass 2: Spatial circle badge matching (badge.centerY inside card vertical span!)
+        // Badges sit vertically centered inside multi-line option cards, not at line 1.
         badges.sortBy { it.centerY }
         for (badge in badges) {
             val matchingCard = cards
@@ -523,7 +517,7 @@ object QuestionExtractor {
             }
         }
 
-        // Pass 3: Infer missing badge on selected/colored option cards sharing the exact option indentation!
+        // Selected purple badges can fail OCR; infer missing letters from sibling indentation.
         val badgedCards = cards.filter { it.optionLetter != null }
         if (badgedCards.isNotEmpty()) {
             val sortedLefts = badgedCards.map { it.anchorLeft }.sorted()
@@ -568,7 +562,6 @@ object QuestionExtractor {
             }
         }
 
-        // 6. Build structured Question paragraphs + Options map
         val firstOptionIdx = cards.indexOfFirst { it.optionLetter != null }
         val optionCount = cards.count { it.optionLetter != null }
         // Even if scrolled down so only 2+ options (e.g., B..E or C..E) are visible, it's still PG!
@@ -630,7 +623,6 @@ object QuestionExtractor {
         next: ExtractedQuestion,
         requestedMode: String = "auto"
     ): ExtractedQuestion {
-        // 1. Merge options A..E, keeping fuller text or stitching partial overlap
         val mergedOptions = TreeMap<String, String>()
         for ((k, v) in previous.optionsMap) {
             if (v.isNotBlank()) mergedOptions[k] = v.trim()
@@ -646,7 +638,6 @@ object QuestionExtractor {
             }
         }
 
-        // 2. Merge question paragraphs with overlap deduplication
         val mergedParagraphs = mutableListOf<String>()
         for (p in previous.questionParagraphs) {
             addOrMergeParagraph(mergedParagraphs, p)
@@ -655,7 +646,7 @@ object QuestionExtractor {
             addOrMergeParagraph(mergedParagraphs, p)
         }
 
-        // 3. Remove any trailing "question" fragment from Screen 1 that actually belongs to an Option revealed on Screen 2!
+        // Strip partially clipped option lines from screen 1 once screen 2 reveals the full option.
         if (mergedOptions.isNotEmpty()) {
             val normalizedOptionValues = mergedOptions.values.map { normalizeForCompare(it) }
             mergedParagraphs.removeAll { para ->

@@ -1,16 +1,9 @@
 package com.example.quicknote
 
-import android.Manifest
-import android.app.Activity
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
-import android.net.Uri
-import android.os.Build
 import android.provider.Settings
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -21,25 +14,27 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val METHOD_CHANNEL = "com.example.quicknote/overlay"
         private const val EVENT_CHANNEL = "com.example.quicknote/events"
-        private const val REQ_OVERLAY_PERMISSION = 3001
-        private const val REQ_NOTIFICATION_PERMISSION = 3002
-        private const val REQ_MEDIA_PROJECTION = 3003
     }
 
     private var eventSink: EventChannel.EventSink? = null
-    private var pendingProjectionResult: MethodChannel.Result? = null
-    private var pendingOverlayResult: MethodChannel.Result? = null
-    private var pendingNotificationResult: MethodChannel.Result? = null
     private val bgExecutor = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        // Cancel any lingering notification or channel left over from older versions
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancelAll()
+            nm.deleteNotificationChannel("quicknote_overlay_channel")
+        } catch (_: Throwable) {
+        }
+
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL).setStreamHandler(
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     eventSink = events
-                    FloatingOverlayService.eventListener = { payload ->
+                    AccessibilityOverlayEngine.eventListener = { payload ->
                         runOnUiThread {
                             eventSink?.success(payload)
                         }
@@ -48,7 +43,7 @@ class MainActivity : FlutterActivity() {
 
                 override fun onCancel(arguments: Any?) {
                     eventSink = null
-                    FloatingOverlayService.eventListener = null
+                    AccessibilityOverlayEngine.eventListener = null
                 }
             }
         )
@@ -59,82 +54,33 @@ class MainActivity : FlutterActivity() {
                     "getStatus" -> {
                         result.success(buildStatusMap())
                     }
-                    "requestOverlayPermission" -> {
-                        if (Settings.canDrawOverlays(this)) {
-                            result.success(true)
-                        } else {
-                            pendingOverlayResult = result
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:$packageName")
-                            )
-                            @Suppress("DEPRECATION")
-                            startActivityForResult(intent, REQ_OVERLAY_PERMISSION)
-                        }
-                    }
-                    "requestAccessibilityPermission" -> {
-                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                        }
-                        startActivity(intent)
+                    "requestOverlayPermission",
+                    "requestAccessibilityPermission",
+                    "requestMediaProjection" -> {
+                        openAccessibilitySettings()
                         result.success(true)
                     }
                     "requestNotificationPermission" -> {
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                            ContextCompat.checkSelfPermission(
-                                this,
-                                Manifest.permission.POST_NOTIFICATIONS
-                            ) == PackageManager.PERMISSION_GRANTED
-                        ) {
-                            result.success(true)
-                        } else {
-                            pendingNotificationResult = result
-                            ActivityCompat.requestPermissions(
-                                this,
-                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                                REQ_NOTIFICATION_PERMISSION
-                            )
-                        }
-                    }
-                    "requestMediaProjection" -> {
-                        val manager =
-                            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                        pendingProjectionResult = result
-                        @Suppress("DEPRECATION")
-                        startActivityForResult(
-                            manager.createScreenCaptureIntent(),
-                            REQ_MEDIA_PROJECTION
-                        )
+                        result.success(true)
                     }
                     "startFloatingService" -> {
-                        if (!Settings.canDrawOverlays(this)) {
-                            result.error("NO_OVERLAY_PERMISSION", "Izin overlay belum diberikan", null)
+                        val service = QuickNoteAccessibilityService.instance
+                        if (service == null) {
+                            openAccessibilitySettings()
+                            result.success(false)
                             return@setMethodCallHandler
                         }
                         val mode = call.argument<String>("mode") ?: "auto"
-                        val intent = Intent(this, FloatingOverlayService::class.java).apply {
-                            action = FloatingOverlayService.ACTION_START
-                            putExtra(FloatingOverlayService.EXTRA_MODE, mode)
-                        }
-                        startForegroundService(intent)
+                        AccessibilityOverlayEngine.show(service, mode)
                         result.success(true)
                     }
                     "stopFloatingService" -> {
-                        val intent = Intent(this, FloatingOverlayService::class.java).apply {
-                            action = FloatingOverlayService.ACTION_STOP
-                        }
-                        startService(intent)
+                        AccessibilityOverlayEngine.hide()
                         result.success(true)
                     }
                     "setExtractionMode" -> {
                         val mode = call.argument<String>("mode") ?: "auto"
-                        if (FloatingOverlayService.isRunning) {
-                            val intent = Intent(this, FloatingOverlayService::class.java).apply {
-                                action = FloatingOverlayService.ACTION_SET_MODE
-                                putExtra(FloatingOverlayService.EXTRA_MODE, mode)
-                            }
-                            startService(intent)
-                        }
+                        AccessibilityOverlayEngine.setExtractionMode(mode)
                         result.success(true)
                     }
                     "getAiConfig" -> {
@@ -144,12 +90,7 @@ class MainActivity : FlutterActivity() {
                         val args = call.arguments as? Map<*, *>
                         if (args != null) {
                             AiConfigStore.save(this, args)
-                            if (FloatingOverlayService.isRunning) {
-                                val intent = Intent(this, FloatingOverlayService::class.java).apply {
-                                    action = FloatingOverlayService.ACTION_REFRESH_AI_CONFIG
-                                }
-                                startService(intent)
-                            }
+                            AccessibilityOverlayEngine.refreshAiConfig(this)
                         }
                         result.success(true)
                     }
@@ -173,72 +114,41 @@ class MainActivity : FlutterActivity() {
                         CaptureHistoryStore.clear(this)
                         result.success(true)
                     }
+                    "getThemeMode" -> {
+                        result.success(AiConfigStore.loadThemeMode(this))
+                    }
+                    "setThemeMode" -> {
+                        val mode = call.argument<String>("mode") ?: "light"
+                        AiConfigStore.saveThemeMode(this, mode)
+                        AccessibilityOverlayEngine.refreshTheme(this)
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
     }
 
-    private fun buildStatusMap(): Map<String, Any> {
-        val notificationGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
+    private fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
+        startActivity(intent)
+    }
 
+    private fun buildStatusMap(): Map<String, Any> {
+        val accConnected = QuickNoteAccessibilityService.instance != null
+        val accEnabled = accConnected || QuickNoteAccessibilityService.isEnabled(this)
         val aiCfg = AiConfigStore.load(this)
         return mapOf(
-            "overlayGranted" to Settings.canDrawOverlays(this),
-            "accessibilityGranted" to QuickNoteAccessibilityService.isEnabled(this),
-            "notificationGranted" to notificationGranted,
-            "mediaProjectionReady" to FloatingOverlayService.hasMediaProjection,
-            "serviceRunning" to FloatingOverlayService.isRunning,
-            "mode" to FloatingOverlayService.currentMode,
+            "overlayGranted" to accEnabled,
+            "accessibilityGranted" to accEnabled,
+            "notificationGranted" to true,
+            "mediaProjectionReady" to accEnabled,
+            "serviceRunning" to AccessibilityOverlayEngine.isOverlayVisible,
+            "mode" to AccessibilityOverlayEngine.currentMode,
             "actionMode" to aiCfg.actionMode,
             "apiKeyConfigured" to aiCfg.apiKey.isNotBlank()
         )
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        when (requestCode) {
-            REQ_OVERLAY_PERMISSION -> {
-                pendingOverlayResult?.success(Settings.canDrawOverlays(this))
-                pendingOverlayResult = null
-            }
-            REQ_MEDIA_PROJECTION -> {
-                if (resultCode == Activity.RESULT_OK && data != null) {
-                    val intent = Intent(this, FloatingOverlayService::class.java).apply {
-                        action = FloatingOverlayService.ACTION_SET_MEDIA_PROJECTION
-                        putExtra(FloatingOverlayService.EXTRA_RESULT_CODE, resultCode)
-                        putExtra(FloatingOverlayService.EXTRA_RESULT_DATA, data)
-                        putExtra(ScreenCapturePermissionActivity.EXTRA_CAPTURE_AFTER_GRANT, false)
-                    }
-                    startForegroundService(intent)
-                    pendingProjectionResult?.success(true)
-                } else {
-                    pendingProjectionResult?.success(false)
-                }
-                pendingProjectionResult = null
-            }
-        }
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_NOTIFICATION_PERMISSION) {
-            val granted = grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
-            pendingNotificationResult?.success(granted)
-            pendingNotificationResult = null
-        }
     }
 
     override fun onDestroy() {

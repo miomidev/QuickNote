@@ -55,4 +55,14 @@ object AiConfigStore {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString("actionMode", actionMode).apply()
     }
+
+    fun loadThemeMode(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString("themeMode", "light") ?: "light"
+    }
+
+    fun saveThemeMode(context: Context, mode: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString("themeMode", mode).apply()
+    }
 }

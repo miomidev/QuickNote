@@ -1,6 +1,75 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quicknote/main.dart';
 import 'package:quicknote/services/question_parser.dart';
+import 'package:quicknote/theme/quicknote_theme.dart';
+
+void _setupMockOverlayChannel() {
+  const channel = MethodChannel('com.example.quicknote/overlay');
+  const eventsMethod = MethodChannel('com.example.quicknote/events');
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(eventsMethod, (call) async => null);
+  var themeMode = 'light';
+  var serviceRunning = false;
+  var accGranted = true;
+  var aiCfg = <String, dynamic>{
+    'baseUrl': 'https://openrouter.ai/api/v1',
+    'apiKey': '',
+    'textModel': 'deepseek/deepseek-chat',
+    'visionModel': 'google/gemini-2.5-flash',
+    'visionRouting': 'hybrid',
+    'actionMode': 'ask_ai',
+  };
+
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(channel, (call) async {
+    switch (call.method) {
+      case 'getThemeMode':
+        return themeMode;
+      case 'setThemeMode':
+        themeMode = (call.arguments as Map)['mode'] as String;
+        return true;
+      case 'getStatus':
+        return {
+          'overlayGranted': accGranted,
+          'accessibilityGranted': accGranted,
+          'notificationGranted': true,
+          'mediaProjectionReady': accGranted,
+          'serviceRunning': serviceRunning,
+          'mode': 'auto',
+          'actionMode': aiCfg['actionMode'],
+          'apiKeyConfigured': (aiCfg['apiKey'] as String).isNotEmpty,
+        };
+      case 'getAiConfig':
+        return aiCfg;
+      case 'saveAiConfig':
+        aiCfg = Map<String, dynamic>.from(call.arguments as Map);
+        return true;
+      case 'testAiConnection':
+        final map = Map<String, dynamic>.from(call.arguments as Map);
+        final key = (map['apiKey'] as String?) ?? '';
+        if (key.isEmpty) {
+          return {'success': false, 'message': 'Kunci API masih kosong'};
+        }
+        return {'success': true, 'message': 'Terhubung ke ${map['textModel']}'};
+      case 'startFloatingService':
+        serviceRunning = true;
+        return true;
+      case 'stopFloatingService':
+        serviceRunning = false;
+        return true;
+      case 'setExtractionMode':
+      case 'requestAccessibilityPermission':
+      case 'clearHistory':
+        return true;
+      case 'getHistory':
+        return '[]';
+      default:
+        return null;
+    }
+  });
+}
 
 void main() {
   group('QuestionParser', () {
@@ -96,33 +165,164 @@ E. Masyarakat tidak puas dengan kesejahteraan hidup mereka walaupun terjadi eksp
     });
   });
 
-  testWidgets('QuickNoteApp renders Simulator, Pengaturan AI, Editor, and Riwayat tabs', (tester) async {
-    await tester.pumpWidget(const QuickNoteApp());
-    await tester.pumpAndSettle();
+  group('QuickNoteApp UI, Theme, Breakpoints, and Click-Through', () {
+    setUp(_setupMockOverlayChannel);
 
-    expect(find.text('QuickNote'), findsOneWidget);
-    expect(find.text('Aktifkan Floating QuickNote'), findsOneWidget);
+    testWidgets('exercises every interactive control across Lembar, Arsip, Setelan, and Light/Dark themes on mobile', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
 
-    await tester.scrollUntilVisible(
-      find.text('Aksesibilitas (Auto-Scroll & Auto-Jawab)'),
-      200,
-    );
-    expect(find.text('Aksesibilitas (Auto-Scroll & Auto-Jawab)'), findsOneWidget);
+      await tester.pumpWidget(const QuickNoteApp());
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Pengaturan AI'));
-    await tester.pumpAndSettle();
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.byType(NavigationRail), findsNothing);
+      expect(find.text('QuickNote'), findsOneWidget);
 
-    expect(find.text('Preset Provider Pihak Ketiga'), findsOneWidget);
-    expect(find.text('Konfigurasi API & Model'), findsOneWidget);
+      // Theme toggle: Light -> Dark -> Light
+      await tester.tap(find.byTooltip('Tema malam gelap'));
+      await tester.pumpAndSettle();
+      final darkScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+      expect(darkScaffold.backgroundColor, QuickNotePalette.dark.canvas);
 
-    await tester.tap(find.text('Editor & Uji'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Tema kertas terang'));
+      await tester.pumpAndSettle();
+      final lightScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+      expect(lightScaffold.backgroundColor, QuickNotePalette.light.canvas);
 
-    expect(find.text('Uji Parser OCR (PG vs Essay)'), findsOneWidget);
+      // Action mode & detection mode segments
+      await tester.tap(find.text('Salin Teks'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Isi Otomatis'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tanya AI'));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Contoh PG'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('PG'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Deteksi Otomatis'));
+      await tester.pumpAndSettle();
 
-    expect(find.text('Salin Soal + Pilihan Ganda'), findsOneWidget);
+      // Empty copy validation on Lembar
+      await tester.ensureVisible(find.text('Salin Soal & Pilihan'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Salin Soal & Pilihan'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tulis atau muat teks pertanyaan terlebih dahulu.'), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(find.byType(Scaffold))).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // Raw OCR importer accordion & samples
+      await tester.ensureVisible(find.text('Uji pengurai dari teks OCR mentah'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Uji pengurai dari teks OCR mentah'));
+      await tester.pumpAndSettle();
+      expect(find.text('Muat Sampel PG'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Muat Sampel PG'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Muat Sampel PG'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('manakah pernyataan di bawah ini'), findsWidgets);
+
+      await tester.ensureVisible(find.text('Muat Sampel Uraian'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Muat Sampel Uraian'));
+      await tester.pumpAndSettle();
+      expect(find.text('Salin Teks Pertanyaan'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Kosongkan Lembar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Kosongkan Lembar'));
+      await tester.pumpAndSettle();
+
+      // Arsip empty state & CTA back to Lembar
+      await tester.tap(find.text('Arsip'));
+      await tester.pumpAndSettle();
+      expect(find.text('Arsip catatan masih kosong'), findsOneWidget);
+      await tester.tap(find.text('Buka Lembar Utama'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lembar Catatan'), findsOneWidget);
+
+      // Setelan presets, API key eye toggle, routing segments, connection test, and save
+      await tester.tap(find.text('Setelan'));
+      await tester.pumpAndSettle();
+      expect(find.text('Izin Layanan Android'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('OpenRouter (DeepSeek + Qwen-VL)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OpenRouter (DeepSeek + Qwen-VL)'));
+      await tester.pumpAndSettle();
+      expect(find.text('qwen/qwen2.5-vl-72b-instruct'), findsOneWidget);
+
+      await tester.ensureVisible(find.byTooltip('Tampilkan kunci API'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Tampilkan kunci API'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Sembunyikan kunci API'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Selalu Gambar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Selalu Gambar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Otomatis'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Uji Sambungan API'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Uji Sambungan API'));
+      await tester.pumpAndSettle();
+      expect(find.text('Kunci API masih kosong'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Simpan Setelan'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Simpan Setelan'));
+      await tester.pumpAndSettle();
+
+      // Return to Lembar, scroll back to top, and toggle Lencana QN on and off
+      await tester.tap(find.text('Lembar'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Tampilkan Lencana QN'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tampilkan Lencana QN'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sembunyikan Lencana QN'), findsOneWidget);
+      await tester.tap(find.text('Sembunyikan Lencana QN'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tampilkan Lencana QN'), findsOneWidget);
+    });
+
+    testWidgets('reflows across tablet (768px) and wide (1100px) breakpoints and holds at 200% text zoom without overflow', (tester) async {
+      // Tablet state: NavigationRail with labels, no bottom NavigationBar
+      tester.view.physicalSize = const Size(768, 1024);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(const QuickNoteApp());
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+
+      // Wide desktop state: extended NavigationRail
+      tester.view.physicalSize = const Size(1100, 820);
+      await tester.pumpAndSettle();
+      final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
+      expect(rail.extended, isTrue);
+
+      // Narrow phone at 200% text zoom (WCAG 1.4.4)
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(390, 844),
+            textScaler: TextScaler.linear(2.0),
+          ),
+          child: const QuickNoteApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('QuickNote'), findsOneWidget);
+    });
   });
 }

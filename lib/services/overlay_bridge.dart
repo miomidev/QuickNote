@@ -15,12 +15,16 @@ class OverlayBridge {
 
   Future<OverlayStatus> getStatus() async {
     try {
-      final result = await _methodChannel.invokeMethod<Map<dynamic, dynamic>>('getStatus');
+      final result = await _methodChannel
+          .invokeMethod<Map<dynamic, dynamic>>('getStatus')
+          .timeout(const Duration(seconds: 2));
       if (result == null) return OverlayStatus.empty();
       return OverlayStatus.fromMap(result);
     } on MissingPluginException {
       return OverlayStatus.empty();
     } on PlatformException {
+      return OverlayStatus.empty();
+    } on TimeoutException {
       return OverlayStatus.empty();
     }
   }
@@ -87,10 +91,14 @@ class OverlayBridge {
 
   Future<AiSettingsModel> getAiConfig() async {
     try {
-      final map = await _methodChannel.invokeMethod<Map<dynamic, dynamic>>('getAiConfig');
+      final map = await _methodChannel
+          .invokeMethod<Map<dynamic, dynamic>>('getAiConfig')
+          .timeout(const Duration(seconds: 2));
       if (map == null) return AiSettingsModel.defaults();
       return AiSettingsModel.fromMap(map);
     } on MissingPluginException {
+      return AiSettingsModel.defaults();
+    } on TimeoutException {
       return AiSettingsModel.defaults();
     }
   }
@@ -125,9 +133,14 @@ class OverlayBridge {
 
   Future<List<CaptureRecord>> getHistory() async {
     try {
-      final raw = await _methodChannel.invokeMethod<String>('getHistory') ?? '[]';
+      final raw = await _methodChannel
+              .invokeMethod<String>('getHistory')
+              .timeout(const Duration(seconds: 2)) ??
+          '[]';
       return CaptureRecord.decodeList(raw);
     } on MissingPluginException {
+      return [];
+    } on TimeoutException {
       return [];
     }
   }
@@ -135,6 +148,27 @@ class OverlayBridge {
   Future<void> clearHistory() async {
     try {
       await _methodChannel.invokeMethod<bool>('clearHistory');
+    } on MissingPluginException {
+      // Ignore on unsupported platforms
+    }
+  }
+
+  Future<String> getThemeMode() async {
+    try {
+      return await _methodChannel
+              .invokeMethod<String>('getThemeMode')
+              .timeout(const Duration(seconds: 2)) ??
+          'light';
+    } on MissingPluginException {
+      return 'light';
+    } on TimeoutException {
+      return 'light';
+    }
+  }
+
+  Future<void> setThemeMode(String mode) async {
+    try {
+      await _methodChannel.invokeMethod<bool>('setThemeMode', {'mode': mode});
     } on MissingPluginException {
       // Ignore on unsupported platforms
     }
