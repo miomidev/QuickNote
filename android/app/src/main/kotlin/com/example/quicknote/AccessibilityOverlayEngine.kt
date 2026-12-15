@@ -17,8 +17,10 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -38,6 +40,8 @@ import kotlin.math.max
 object AccessibilityOverlayEngine {
     private const val MAX_AUTO_SCROLL_STEPS = 4
     private const val ERROR_SECURE_WINDOW_API33 = 5
+    private const val HOLD_OPACITY_MS = 500L
+    private const val DOUBLE_TAP_WINDOW_MS = 200L
 
     private data class OverlayTokens(
         val canvas: Int,
@@ -137,6 +141,7 @@ object AccessibilityOverlayEngine {
     private var isPanelExpanded = false
     private var isPreviewVisible = false
     private var isOverlayTemporarilyHidden = false
+    private var isBubbleTransparent = false
 
     private var screenWidth = 1080
     private var screenHeight = 2400
@@ -304,6 +309,7 @@ object AccessibilityOverlayEngine {
         isPanelExpanded = false
         isPreviewVisible = false
         isOverlayTemporarilyHidden = false
+        isBubbleTransparent = false
         if (emit) {
             emitStateEvent()
         }
@@ -327,6 +333,7 @@ object AccessibilityOverlayEngine {
         } else {
             params.alpha = 1f
             root.visibility = View.VISIBLE
+            bubbleView?.alpha = if (isBubbleTransparent) 0f else 1f
         }
         try {
             wm.updateViewLayout(root, params)
@@ -408,7 +415,11 @@ object AccessibilityOverlayEngine {
         }, totalWait)
     }
 
-    private fun startExecutionPipeline(manualAppend: Boolean) {
+    private fun startExecutionPipeline(
+        manualAppend: Boolean,
+        forcedActionMode: String? = null,
+        silentMode: Boolean = false
+    ) {
         val service = attachedService ?: QuickNoteAccessibilityService.instance ?: return
         if (!AiConfigStore.isActivated(service)) {
             hide()
@@ -418,7 +429,11 @@ object AccessibilityOverlayEngine {
         updateScreenMetrics(service, wm)
 
         if (manualAppend && lastExtracted == null) {
-            startExecutionPipeline(manualAppend = false)
+            startExecutionPipeline(
+                manualAppend = false,
+                forcedActionMode = forcedActionMode,
+                silentMode = silentMode
+            )
             return
         }
 
@@ -428,6 +443,7 @@ object AccessibilityOverlayEngine {
 
         val tokens = OverlayTokens.resolve(service)
         val aiConfig = AiConfigStore.load(service)
+        val effectiveActionMode = forcedActionMode ?: currentActionMode
         var accumulated: ExtractedQuestion? = if (manualAppend) lastExtracted else null
         var prevBitmap: Bitmap? = null
         var prevRawText = ""
@@ -473,7 +489,9 @@ object AccessibilityOverlayEngine {
                     aiAnswer = "",
                     autoActionStatus = "Terkunci FLAG_SECURE"
                 )
-                Toast.makeText(service, "QuickNote: Layar terkunci FLAG_SECURE", Toast.LENGTH_SHORT).show()
+                if (!silentMode) {
+                    Toast.makeText(service, "QuickNote: Layar terkunci FLAG_SECURE", Toast.LENGTH_SHORT).show()
+                }
                 return
             }
 
@@ -488,7 +506,8 @@ object AccessibilityOverlayEngine {
                     badgeFg = tokens.errorInk,
                     bodyText = "Pemindai tidak menemukan teks soal pada area layar yang terbuka.",
                     hasOptions = false,
-                    context = service
+                    context = service,
+                    suppressPanelExpand = silentMode
                 )
                 return
             }
@@ -499,11 +518,11 @@ object AccessibilityOverlayEngine {
             lastFinalTapPoints = latestPoints
             lastScrollStepsPerformed = scrollsDone
 
-            if (result.formattedText.isNotBlank()) {
+            if (!silentMode && result.formattedText.isNotBlank()) {
                 copyToClipboard(service, result.formattedText)
             }
 
-            if (currentActionMode == "copy") {
+            if (effectiveActionMode == "copy") {
                 setOverlayHiddenForCapture(hidden = false)
                 isPipelineBusy.set(false)
                 updateAppendButtonState(service)
@@ -536,7 +555,9 @@ object AccessibilityOverlayEngine {
                     aiAnswer = "",
                     autoActionStatus = "Disalin$scrollTag"
                 )
-                Toast.makeText(service, "QuickNote: $label", Toast.LENGTH_SHORT).show()
+                if (!silentMode) {
+                    Toast.makeText(service, "QuickNote: $label", Toast.LENGTH_SHORT).show()
+                }
                 return
             }
 
@@ -562,7 +583,9 @@ object AccessibilityOverlayEngine {
                         service = service,
                         extracted = result,
                         aiResult = aiRes,
-                        scrollsDone = scrollsDone
+                        scrollsDone = scrollsDone,
+                        effectiveActionMode = effectiveActionMode,
+                        silentMode = silentMode
                     )
                 }
             }
@@ -619,7 +642,7 @@ object AccessibilityOverlayEngine {
                                 hasDiagramDetected = true
                             }
 
-                            if (currentActionMode != "copy" &&
+                            if (effectiveActionMode != "copy" &&
                                 aiConfig.visionRouting != "text_only" &&
                                 frameJpegs.size < 3
                             ) {
@@ -700,7 +723,9 @@ object AccessibilityOverlayEngine {
         service: QuickNoteAccessibilityService,
         extracted: ExtractedQuestion,
         aiResult: AiSolveResult,
-        scrollsDone: Int
+        scrollsDone: Int,
+        effectiveActionMode: String,
+        silentMode: Boolean
     ) {
         lastAiResult = aiResult
         val tokens = OverlayTokens.resolve(service)
@@ -718,12 +743,13 @@ object AccessibilityOverlayEngine {
                 onAction = null
             )
             showPreviewResult(
-                badgeText = "${extracted.detectedType}$scrollTag · Disalin",
+                badgeText = if (silentMode) extracted.detectedType else "${extracted.detectedType}$scrollTag · Disalin",
                 badgeBg = tokens.accentTint,
                 badgeFg = tokens.accentOnTint,
                 bodyText = extracted.formattedText,
                 hasOptions = extracted.options.isNotEmpty(),
-                context = service
+                context = service,
+                suppressPanelExpand = silentMode
             )
             return
         }
@@ -747,7 +773,13 @@ object AccessibilityOverlayEngine {
             isError = false,
             actionLabel = if (isPgAnswer) "Pilih ${aiResult.answerOption}" else "Isi Kolom",
             onAction = {
-                executeAutoAnswerOnTarget(service, extracted, aiResult, fromPipeline = false)
+                executeAutoAnswerOnTarget(
+                    service = service,
+                    extracted = extracted,
+                    aiResult = aiResult,
+                    fromPipeline = false,
+                    silentMode = false
+                )
             }
         )
 
@@ -757,38 +789,47 @@ object AccessibilityOverlayEngine {
             badgeFg = tokens.accentOnTint,
             bodyText = extracted.formattedText.ifBlank { "[Isi soal diproses langsung dari tangkapan gambar]" },
             hasOptions = extracted.options.isNotEmpty(),
-            context = service
+            context = service,
+            suppressPanelExpand = silentMode
         )
 
-        if (currentActionMode == "auto_answer") {
-            executeAutoAnswerOnTarget(service, extracted, aiResult, fromPipeline = true)
+        if (effectiveActionMode == "auto_answer") {
+            executeAutoAnswerOnTarget(
+                service = service,
+                extracted = extracted,
+                aiResult = aiResult,
+                fromPipeline = true,
+                silentMode = silentMode
+            )
         } else {
             isPipelineBusy.set(false)
             if (!isPgAnswer && aiResult.essayAnswer.isNotBlank()) {
-                copyToClipboard(service, aiResult.essayAnswer)
-                updateStatus(service, "Jawaban uraian disalin ke papan klip", isError = false)
+                if (!silentMode) {
+                    copyToClipboard(service, aiResult.essayAnswer)
+                }
+                updateStatus(service, "Jawaban uraian siap", isError = false)
             } else {
-                updateStatus(service, "$displayAnswerSummary (soal disalin)", isError = false)
+                updateStatus(service, displayAnswerSummary, isError = false)
             }
-                persistAndEmitRecord(
-                    context = service,
-                    detectedType = extracted.detectedType,
-                    question = extracted.question,
-                    options = extracted.options,
-                    formattedText = extracted.formattedText,
-                    rawText = extracted.rawText,
-                    flagSecureBlocked = false,
-                    copied = true,
-                    aiAnswer = if (isPgAnswer) {
-                        "${aiResult.answerOption}: ${aiResult.explanation}"
-                    } else {
-                        aiResult.essayAnswer
-                    },
-                    aiReasoning = aiResult.reasoning,
-                    cachedTokens = aiResult.cachedTokens,
-                    promptTokens = aiResult.promptTokens,
-                    autoActionStatus = "Tanya AI selesai"
-                )
+            persistAndEmitRecord(
+                context = service,
+                detectedType = extracted.detectedType,
+                question = extracted.question,
+                options = extracted.options,
+                formattedText = extracted.formattedText,
+                rawText = extracted.rawText,
+                flagSecureBlocked = false,
+                copied = !silentMode,
+                aiAnswer = if (isPgAnswer) {
+                    "${aiResult.answerOption}: ${aiResult.explanation}"
+                } else {
+                    aiResult.essayAnswer
+                },
+                aiReasoning = aiResult.reasoning,
+                cachedTokens = aiResult.cachedTokens,
+                promptTokens = aiResult.promptTokens,
+                autoActionStatus = "Tanya AI selesai"
+            )
         }
     }
 
@@ -796,7 +837,8 @@ object AccessibilityOverlayEngine {
         service: QuickNoteAccessibilityService,
         extracted: ExtractedQuestion,
         aiResult: AiSolveResult,
-        fromPipeline: Boolean
+        fromPipeline: Boolean,
+        silentMode: Boolean = false
     ) {
         setOverlayHiddenForCapture(hidden = true)
         mainHandler.postDelayed({
@@ -813,7 +855,7 @@ object AccessibilityOverlayEngine {
                         formattedText = extracted.formattedText,
                         rawText = extracted.rawText,
                         flagSecureBlocked = false,
-                        copied = true,
+                        copied = !silentMode,
                         aiAnswer = if (isPgAns) {
                             "${aiResult.answerOption}: ${aiResult.explanation}"
                         } else {
@@ -828,7 +870,13 @@ object AccessibilityOverlayEngine {
                 updateStatus(service, "Buka halaman soal terlebih dahulu", isError = true)
                 return@postDelayed
             }
-            executeAutoAnswerAfterOverlayHidden(service, extracted, aiResult, fromPipeline)
+            executeAutoAnswerAfterOverlayHidden(
+                service = service,
+                extracted = extracted,
+                aiResult = aiResult,
+                fromPipeline = fromPipeline,
+                silentMode = silentMode
+            )
         }, 120L)
     }
 
@@ -836,7 +884,8 @@ object AccessibilityOverlayEngine {
         service: QuickNoteAccessibilityService,
         extracted: ExtractedQuestion,
         aiResult: AiSolveResult,
-        fromPipeline: Boolean
+        fromPipeline: Boolean,
+        silentMode: Boolean = false
     ) {
         val isPgAnswer = aiResult.questionType == "pg" && aiResult.answerOption.isNotEmpty()
         if (isPgAnswer) {
@@ -853,7 +902,9 @@ object AccessibilityOverlayEngine {
                         if (fromPipeline) isPipelineBusy.set(false)
                         val msg = if (ok) "Opsi $letter dipilih otomatis" else "Gagal mengetuk opsi $letter"
                         updateStatus(service, msg, isError = !ok)
-                        Toast.makeText(service, "QuickNote: $msg", Toast.LENGTH_SHORT).show()
+                        if (!silentMode) {
+                            Toast.makeText(service, "QuickNote: $msg", Toast.LENGTH_SHORT).show()
+                        }
                         persistAndEmitRecord(
                             context = service,
                             detectedType = extracted.detectedType,
@@ -862,7 +913,7 @@ object AccessibilityOverlayEngine {
                             formattedText = extracted.formattedText,
                             rawText = extracted.rawText,
                             flagSecureBlocked = false,
-                            copied = true,
+                            copied = !silentMode,
                             aiAnswer = "$letter: ${aiResult.explanation}",
                             aiReasoning = aiResult.reasoning,
                             cachedTokens = aiResult.cachedTokens,
@@ -909,7 +960,9 @@ object AccessibilityOverlayEngine {
                                                     lastFinalTapPoints = topExt.optionTapPoints
                                                     val msg = if (ok) "Opsi $letter dipilih otomatis" else "Gagal mengetuk opsi $letter"
                                                     updateStatus(service, msg, isError = !ok)
-                                                    Toast.makeText(service, "QuickNote: $msg", Toast.LENGTH_SHORT).show()
+                                                    if (!silentMode) {
+                                                        Toast.makeText(service, "QuickNote: $msg", Toast.LENGTH_SHORT).show()
+                                                    }
                                                     persistAndEmitRecord(
                                                         context = service,
                                                         detectedType = extracted.detectedType,
@@ -918,7 +971,7 @@ object AccessibilityOverlayEngine {
                                                         formattedText = extracted.formattedText,
                                                         rawText = extracted.rawText,
                                                         flagSecureBlocked = false,
-                                                        copied = true,
+                                                        copied = !silentMode,
                                                         aiAnswer = "$letter: ${aiResult.explanation}",
                                                         aiReasoning = aiResult.reasoning,
                                                         cachedTokens = aiResult.cachedTokens,
@@ -938,7 +991,7 @@ object AccessibilityOverlayEngine {
                                                         formattedText = extracted.formattedText,
                                                         rawText = extracted.rawText,
                                                         flagSecureBlocked = false,
-                                                        copied = true,
+                                                        copied = !silentMode,
                                                         aiAnswer = "$letter: ${aiResult.explanation}",
                                                         aiReasoning = aiResult.reasoning,
                                                         cachedTokens = aiResult.cachedTokens,
@@ -987,7 +1040,7 @@ object AccessibilityOverlayEngine {
                     formattedText = extracted.formattedText,
                     rawText = extracted.rawText,
                     flagSecureBlocked = false,
-                    copied = true,
+                    copied = !silentMode,
                     aiAnswer = "$letter: ${aiResult.explanation}",
                     aiReasoning = aiResult.reasoning,
                     cachedTokens = aiResult.cachedTokens,
@@ -1004,11 +1057,19 @@ object AccessibilityOverlayEngine {
                 updateStatus(service, "Jawaban uraian kosong", isError = true)
                 return
             }
-            service.autoFillEssayField(service, answer, screenWidth, screenHeight) { ok, msg ->
+            service.autoFillEssayField(
+                context = service,
+                answerText = answer,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+                silentMode = silentMode
+            ) { ok, msg ->
                 setOverlayHiddenForCapture(hidden = false)
                 if (fromPipeline) isPipelineBusy.set(false)
                 updateStatus(service, msg, isError = !ok)
-                Toast.makeText(service, "QuickNote: $msg", Toast.LENGTH_SHORT).show()
+                if (!silentMode) {
+                    Toast.makeText(service, "QuickNote: $msg", Toast.LENGTH_SHORT).show()
+                }
                 persistAndEmitRecord(
                     context = service,
                     detectedType = "Essay",
@@ -1017,7 +1078,7 @@ object AccessibilityOverlayEngine {
                     formattedText = extracted.formattedText,
                     rawText = extracted.rawText,
                     flagSecureBlocked = false,
-                    copied = true,
+                    copied = !silentMode,
                     aiAnswer = answer,
                     aiReasoning = aiResult.reasoning,
                     cachedTokens = aiResult.cachedTokens,
@@ -1117,6 +1178,7 @@ object AccessibilityOverlayEngine {
             typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
+            alpha = if (isBubbleTransparent) 0f else 1f
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
                 setColor(t.accent)
@@ -1556,12 +1618,18 @@ object AccessibilityOverlayEngine {
             y = dp(170)
         }
 
+        val touchSlop = dp(8).coerceAtLeast(ViewConfiguration.get(service).scaledTouchSlop)
         bubble.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
             private var initialTouchX = 0f
             private var initialTouchY = 0f
             private var isDragging = false
+            private var holdTriggered = false
+            private var tapWaitActive = false
+            private var isSecondTapDown = false
+            private var holdRunnable: Runnable? = null
+            private var singleTapRunnable: Runnable? = null
 
             override fun onTouch(v: View?, event: MotionEvent): Boolean {
                 when (event.action) {
@@ -1571,38 +1639,108 @@ object AccessibilityOverlayEngine {
                         initialTouchX = event.rawX
                         initialTouchY = event.rawY
                         isDragging = false
+                        holdTriggered = false
+                        holdRunnable?.let { mainHandler.removeCallbacks(it) }
+                        holdRunnable = null
+
+                        if (tapWaitActive) {
+                            // Second tap inside 200ms window cancels single-tap open/close delay.
+                            tapWaitActive = false
+                            singleTapRunnable?.let { mainHandler.removeCallbacks(it) }
+                            singleTapRunnable = null
+                            isSecondTapDown = true
+                        } else {
+                            isSecondTapDown = false
+                            val pendingHold = Runnable {
+                                if (!isDragging) {
+                                    holdTriggered = true
+                                    tapWaitActive = false
+                                    singleTapRunnable?.let { mainHandler.removeCallbacks(it) }
+                                    singleTapRunnable = null
+                                    isBubbleTransparent = !isBubbleTransparent
+                                    bubble.alpha = if (isBubbleTransparent) 0f else 1f
+                                    bubble.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                }
+                            }
+                            holdRunnable = pendingHold
+                            mainHandler.postDelayed(pendingHold, HOLD_OPACITY_MS)
+                        }
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = (event.rawX - initialTouchX).toInt()
                         val dy = (event.rawY - initialTouchY).toInt()
-                        if (abs(dx) > 8 || abs(dy) > 8) {
+                        if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                             isDragging = true
+                            holdRunnable?.let { mainHandler.removeCallbacks(it) }
+                            holdRunnable = null
                         }
-                        params.x = (initialX + dx).coerceAtLeast(0)
-                        params.y = (initialY + dy).coerceAtLeast(dp(24))
-                        try {
-                            wm.updateViewLayout(root, params)
-                        } catch (_: Throwable) {
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (!isDragging) {
-                            togglePanel(service, !isPanelExpanded)
-                        } else if (!isPanelExpanded) {
-                            updateScreenMetrics(service, wm)
-                            val centerX = params.x + bubbleSize / 2
-                            params.x = if (centerX < screenWidth / 2) {
-                                dp(12)
-                            } else {
-                                (screenWidth - bubbleSize - dp(12)).coerceAtLeast(0)
-                            }
+                        if (!holdTriggered) {
+                            params.x = (initialX + dx).coerceAtLeast(0)
+                            params.y = (initialY + dy).coerceAtLeast(dp(24))
                             try {
                                 wm.updateViewLayout(root, params)
                             } catch (_: Throwable) {
                             }
                         }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        holdRunnable?.let { mainHandler.removeCallbacks(it) }
+                        holdRunnable = null
+
+                        if (holdTriggered) {
+                            holdTriggered = false
+                            return true
+                        }
+                        if (isDragging) {
+                            isSecondTapDown = false
+                            if (!isPanelExpanded) {
+                                updateScreenMetrics(service, wm)
+                                val centerX = params.x + bubbleSize / 2
+                                params.x = if (centerX < screenWidth / 2) {
+                                    dp(12)
+                                } else {
+                                    (screenWidth - bubbleSize - dp(12)).coerceAtLeast(0)
+                                }
+                                try {
+                                    wm.updateViewLayout(root, params)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                            return true
+                        }
+                        if (isSecondTapDown) {
+                            isSecondTapDown = false
+                            if (isPanelExpanded) {
+                                togglePanel(service, false)
+                            }
+                            startExecutionPipeline(
+                                manualAppend = false,
+                                forcedActionMode = "auto_answer",
+                                silentMode = true
+                            )
+                            return true
+                        }
+
+                        tapWaitActive = true
+                        val pendingTap = Runnable {
+                            tapWaitActive = false
+                            singleTapRunnable = null
+                            togglePanel(service, !isPanelExpanded)
+                        }
+                        singleTapRunnable = pendingTap
+                        mainHandler.postDelayed(pendingTap, DOUBLE_TAP_WINDOW_MS)
+                        return true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        holdRunnable?.let { mainHandler.removeCallbacks(it) }
+                        holdRunnable = null
+                        singleTapRunnable?.let { mainHandler.removeCallbacks(it) }
+                        singleTapRunnable = null
+                        tapWaitActive = false
+                        isSecondTapDown = false
+                        holdTriggered = false
                         return true
                     }
                 }
@@ -1775,7 +1913,8 @@ object AccessibilityOverlayEngine {
         badgeFg: Int,
         bodyText: String,
         hasOptions: Boolean,
-        context: Context
+        context: Context,
+        suppressPanelExpand: Boolean = false
     ) {
         val dp6 = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
@@ -1795,7 +1934,7 @@ object AccessibilityOverlayEngine {
         } else {
             View.GONE
         }
-        if (currentActionMode == "copy") {
+        if (!suppressPanelExpand && currentActionMode == "copy") {
             isPreviewVisible = true
             previewContainer?.visibility = View.VISIBLE
         }

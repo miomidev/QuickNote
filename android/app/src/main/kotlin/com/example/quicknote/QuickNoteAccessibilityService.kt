@@ -544,24 +544,30 @@ class QuickNoteAccessibilityService : AccessibilityService() {
         answerText: String,
         screenWidth: Int,
         screenHeight: Int,
+        silentMode: Boolean = false,
         onResult: (Boolean, String) -> Unit
     ) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("QuickNote AI Answer", answerText))
-
         val root = try {
             rootInActiveWindow
         } catch (_: Exception) {
             null
         }
         if (root == null) {
+            if (!silentMode) {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("QuickNote AI Answer", answerText))
+            }
             onResult(false, "Window tidak terbaca, jawaban disalin ke clipboard")
             return
         }
 
         val editNode = findBestEditTextNode(root, screenWidth, screenHeight)
         if (editNode == null) {
-            onResult(false, "Kolom input essay tidak ditemukan (jawaban disalin)")
+            if (!silentMode) {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("QuickNote AI Answer", answerText))
+            }
+            onResult(false, "Kolom input essay tidak ditemukan")
             return
         }
 
@@ -591,15 +597,22 @@ class QuickNoteAccessibilityService : AccessibilityService() {
 
                 var success = false
                 if (focusedNode != null) {
+                    // Use direct ACTION_SET_TEXT first so silent mode never triggers OS clipboard "Copied" popup.
                     success = focusedNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                    if (!success) {
+                    if (!success && !silentMode) {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("QuickNote AI Answer", answerText))
                         success = focusedNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                     }
                 }
                 if (success) {
                     onResult(true, "Jawaban Essay otomatis diisi!")
                 } else {
-                    onResult(false, "Kolom difokuskan & jawaban disalin (tinggal Paste)")
+                    if (!silentMode) {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("QuickNote AI Answer", answerText))
+                    }
+                    onResult(false, "Kolom difokuskan, gagal mengisi teks otomatis")
                 }
             }, 380L)
         }

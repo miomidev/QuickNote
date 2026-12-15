@@ -110,7 +110,7 @@ _MockNativeState _setupMockOverlayChannel({_MockNativeState? initial}) {
           'mode': 'auto',
           'actionMode': state.aiCfg['actionMode'],
           'apiKeyConfigured': (state.aiCfg['apiKey'] as String).isNotEmpty,
-          'appVersion': '1.0',
+          'appVersion': '1.1',
         };
       case 'getAiConfig':
         return state.aiCfg;

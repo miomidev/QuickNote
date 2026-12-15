@@ -154,11 +154,18 @@ object AiSolverClient {
         val systemPrompt = """
 $customDirective
 
+Aturan wajib gaya tulisan untuk "essay_answer" (adaptasi humanizer-id):
+1. Langsung jawab inti pertanyaan secara faktual dan ringkas. Dilarang menulis pembuka atau penutup chatbot ("Tentu", "Berikut adalah", "Mari kita bahas", "Semoga membantu", "Pertanyaan bagus") maupun penutup satu baris yang mengulang poin.
+2. Dilarang memakai kontras palsu ("bukan X, melainkan Y", "tidak hanya X, tetapi juga Y"), tiga serangkai yang dipaksakan, pembuka kalimat berulang, atau kalimat puitis kosong ("pada hakikatnya", "sejatinya", "cermin dari").
+3. Dilarang memakai kosakata AI berlebihan ("krusial", "esensial", "signifikan" non-statistik, "lanskap", "holistik", "komprehensif", "transformatif", "sinergi", "mulus", "tak terbantahkan") dan frasa birokratis ("dalam rangka", "guna memastikan", "perlu diketahui bahwa", "tidak dapat dipungkiri bahwa").
+4. Gunakan kata kerja lugas seperti "adalah", "merupakan", "ada", dan "punya" alih-alih "berperan sebagai", "hadir sebagai", atau "mengusung". Jangan menerjemahkan istilah umum dalam kurung.
+5. Dilarang memakai tanda pisah panjang (em/en dash atau "--"), tanda kutip lengkung, emoji, atau format tebal Markdown (**...**); pakai tanda kutip lurus ("...") dan variasikan panjang kalimat secara alami.
+
 Kontrak keluaran wajib (balas HANYA dalam JSON valid tanpa teks di luar kurung kurawal):
 {
   "question_type": "pg" atau "essay",
   "answer_option": "A" atau "B" atau "C" atau "D" atau "E" (kosongkan "" jika essay),
-  "essay_answer": "jawaban uraian siap tempel tanpa kalimat pembuka (kosongkan "" jika pg)",
+  "essay_answer": "jawaban uraian alami siap tempel sesuai aturan humanizer-id di atas (kosongkan "" jika pg)",
   "reasoning": "langkah penalaran analisis soal secara jelas dalam Bahasa Indonesia",
   "short_explanation": "ringkasan 1 kalimat inti jawaban"
 }
@@ -436,12 +443,14 @@ Kontrak keluaran wajib (balas HANYA dalam JSON valid tanpa teks di luar kurung k
                 }
                 val finalExplanation = shortExp.ifEmpty { jsonReasoning.lines().firstOrNull()?.trim() ?: "" }
                 val finalType = if (validOpt.isNotEmpty() && qTypeRaw != "essay") "pg" else "essay"
+                val rawEssay = if (finalType == "essay" && essayAns.isEmpty()) finalExplanation else essayAns
+                val finalEssay = if (finalType == "essay") humanizeEssayPostProcess(rawEssay) else ""
 
                 return AiSolveResult(
                     success = true,
                     questionType = finalType,
                     answerOption = validOpt,
-                    essayAnswer = if (finalType == "essay" && essayAns.isEmpty()) finalExplanation else essayAns,
+                    essayAnswer = finalEssay,
                     explanation = finalExplanation,
                     reasoning = combinedReasoning,
                     usedModel = usedModel,
@@ -474,20 +483,58 @@ Kontrak keluaran wajib (balas HANYA dalam JSON valid tanpa teks di luar kurung k
                 promptTokens = promptTokens
             )
         } else {
+            val cleanedEssay = humanizeEssayPostProcess(withoutThink)
             AiSolveResult(
-                success = withoutThink.isNotBlank(),
+                success = cleanedEssay.isNotBlank(),
                 questionType = "essay",
                 answerOption = "",
-                essayAnswer = withoutThink,
+                essayAnswer = cleanedEssay,
                 explanation = "",
                 reasoning = nativeThought.ifEmpty { withoutThink },
                 usedModel = usedModel,
                 usedVision = usedVision,
                 cachedTokens = cachedTokens,
                 promptTokens = promptTokens,
-                errorMessage = if (withoutThink.isBlank()) "Respons model kosong" else ""
+                errorMessage = if (cleanedEssay.isBlank()) "Respons model kosong" else ""
             )
         }
+    }
+
+    /**
+     * Strips residual chatbot wrappers, decorative markdown, curly quotes, and em/en dashes
+     * per humanizer-id SKILL.md without changing factual content.
+     */
+    private fun humanizeEssayPostProcess(raw: String): String {
+        var text = raw.trim()
+        if (text.isEmpty()) return ""
+
+        val leadingChatRegex = Regex(
+            """^(?:(?:tentu(?:\s+saja)?|baik|siap|pertanyaan\s+bagus|kamu\s+benar\s+sekali)[!.,:\s]*)?(?:berikut(?:\s+adalah)?(?:\s+jawaban(?:nya)?)?|jawaban(?:\s+(?:uraian|singkat|lengkap))?)\s*[:\-]\s*""",
+            RegexOption.IGNORE_CASE
+        )
+        text = text.replace(leadingChatRegex, "").trim()
+
+        val trailingChatRegex = Regex(
+            """(?:\n+\s*(?:semoga\s+(?:membantu|bermanfaat)|beri\s+tahu\s+saya\s+jika|apakah\s+kamu\s+ingin|mau\s+saya\s+lanjutkan|jangan\s+ragu\s+untuk\s+bertanya)[^\n]*)$""",
+            RegexOption.IGNORE_CASE
+        )
+        text = text.replace(trailingChatRegex, "").trim()
+
+        text = text
+            .replace("\u2014", ", ")
+            .replace("\u2013", ", ")
+            .replace(" -- ", ", ")
+            .replace('\u201C', '"')
+            .replace('\u201D', '"')
+            .replace('\u2018', '\'')
+            .replace('\u2019', '\'')
+            .replace(Regex("""\*\*([^*\n]+)\*\*"""), "$1")
+            .replace(Regex("""^[ \t]*[-*]\s+""", RegexOption.MULTILINE), "")
+            .replace(Regex("""[ \t]{2,}"""), " ")
+            .replace(Regex("""\s+,"""), ",")
+            .trim()
+
+        return text
     }
 
     private fun postJson(

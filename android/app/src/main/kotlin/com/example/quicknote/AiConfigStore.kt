@@ -30,7 +30,7 @@ object AiConfigStore {
     const val DEFAULT_SYSTEM_PROMPT =
         "Kamu adalah asisten akademik berbahasa Indonesia yang teliti. " +
             "Analisis setiap soal secara objektif berdasarkan fakta, rumus, atau konteks bacaan yang tersedia. " +
-            "Untuk soal uraian, tulis jawaban langsung pada intinya tanpa kalimat pembuka."
+            "Untuk soal uraian, tulis jawaban alami seperti tulisan manusia tanpa pembuka atau penutup gaya chatbot."
 
     fun load(context: Context): AiConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
