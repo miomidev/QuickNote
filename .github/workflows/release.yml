@@ -37,7 +37,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.9'
-          channel: stable
+          channel: 'stable'
           cache: true
 
       - name: Install Dart dependencies
@@ -84,32 +84,39 @@ jobs:
             echo "KEY_ALIAS=quicknote" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
             echo "using_persistent_keystore=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::KEYSTORE_BASE64 secrets belum diatur di repository GitHub. Build ini memakai sertifikat rilis CI sementara (bukan kunci debug). Tambahkan 4 secrets agar update versi berikutnya tidak meminta uninstall terlebih dahulu."
+            echo "::warning::KEYSTORE_BASE64 secrets belum diatur di repository GitHub. Build ini memakai sertifikat rilis CI sementara. Tambahkan 4 secrets agar update versi berikutnya tidak meminta uninstall terlebih dahulu."
           fi
 
-      - name: Resolve version & tag metadata
+      - name: Resolve official app version & release tag
         if: github.event_name != 'pull_request'
         id: meta
         run: |
-          RAW_VER=$(grep '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | tr -d '\r')
-          VERSION_NAME="${RAW_VER%%+*}"
-          if [ -z "$VERSION_NAME" ]; then
-            VERSION_NAME="1.0.0"
-          fi
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             RELEASE_TAG="${GITHUB_REF_NAME}"
+            APP_VERSION="${RELEASE_TAG#v}"
           else
-            RELEASE_TAG="v${VERSION_NAME}-b${GITHUB_RUN_NUMBER}"
+            RAW_VER=$(grep '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | tr -d '\r')
+            BASE_VER="${RAW_VER%%+*}"
+            if [[ "$BASE_VER" =~ ^([0-9]+\.[0-9]+)\.0$ ]]; then
+              APP_VERSION="${BASH_REMATCH[1]}"
+            elif [ -n "$BASE_VER" ]; then
+              APP_VERSION="$BASE_VER"
+            else
+              APP_VERSION="1.0"
+            fi
+            RELEASE_TAG="v${APP_VERSION}"
           fi
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Build Android Release APK
+      - name: Build obfuscated Android Release APK
         if: github.event_name != 'pull_request'
         run: |
           flutter build apk --release \
-            --build-name="${{ steps.meta.outputs.version_name }}" \
-            --build-number="${{ github.run_number }}"
+            --build-name="${{ steps.meta.outputs.app_version }}" \
+            --build-number="${{ github.run_number }}" \
+            --obfuscate \
+            --split-debug-info=build/debug-info
 
       - name: Package & verify signed APK
         if: github.event_name != 'pull_request'
@@ -133,15 +140,29 @@ jobs:
           name: QuickNote-${{ steps.meta.outputs.release_tag }}
           path: dist/
 
-      - name: Remove unactivated previous release (v1.0.0-b1)
+      - name: Remove prototype pre-activation releases
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "v1.0.0-b1" >/dev/null 2>&1; then
-            gh release delete "v1.0.0-b1" --cleanup-tag --yes
-            echo "Deleted earlier unactivated release v1.0.0-b1 and its tag."
-          fi
+          for OLD_TAG in $(gh release list --limit 20 --json tagName --jq '.[].tagName'); do
+            if [[ "$OLD_TAG" =~ ^v1\.0\.0-b[0-9]+$ ]]; then
+              gh release delete "$OLD_TAG" --cleanup-tag --yes || true
+              echo "Removed old pre-activation release $OLD_TAG"
+            fi
+          done
+
+      - name: Remove prototype pre-activation releases
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for OLD_TAG in $(gh release list --limit 20 --json tagName --jq '.[].tagName'); do
+            if [[ "$OLD_TAG" =~ ^v1\.0\.0-b[0-9]+$ ]]; then
+              gh release delete "$OLD_TAG" --cleanup-tag --yes || true
+              echo "Removed old pre-activation release $OLD_TAG"
+            fi
+          done
 
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
@@ -155,14 +176,15 @@ jobs:
             dist/QuickNote-${{ steps.meta.outputs.release_tag }}.apk
             dist/QuickNote-${{ steps.meta.outputs.release_tag }}.apk.sha256
           body: |
-            ### QuickNote Rilis ${{ steps.meta.outputs.release_tag }}
+            ### QuickNote ${{ steps.meta.outputs.release_tag }}
 
             **Syarat Perangkat:**
             - Android 11 atau lebih baru (`minSdk 30`), arsitektur `arm64-v8a`, `armeabi-v7a`, atau `x86_64`.
             - Unduh file `.apk` langsung melalui browser (Chrome / Files) agar tidak gagal akibat cache installer WhatsApp.
-            - Jika sebelumnya sudah terpasang QuickNote versi lama (`com.example.quicknote` atau build kunci berbeda), hapus terlebih dahulu aplikasi lama sebelum memasang APK ini.
+            - Jika sebelumnya terpasang QuickNote versi lama (`com.example.quicknote` atau kunci sementara sebelumnya), hapus versi lama terlebih dahulu.
 
             **Cara Mengaktifkan:**
             1. Pasang `QuickNote-${{ steps.meta.outputs.release_tag }}.apk`.
-            2. Buka QuickNote -> **Buka Izin** -> nyalakan layanan Aksesibilitas **QuickNote**.
-            3. Buka tab **Setelan** untuk mengisi kunci API, *System Prompt*, dan *Reasoning Effort* bila memakai mode Tanya AI / Isi Otomatis.
+            2. Masukkan **Token Aktivasi** yang dibagikan oleh pemilik aplikasi.
+            3. Buka menu **Buka Izin** -> nyalakan layanan Aksesibilitas **QuickNote**.
+            4. Buka tab **Setelan** untuk mengisi kunci API, *System Prompt*, dan *Reasoning Effort*.

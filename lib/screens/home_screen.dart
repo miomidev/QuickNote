@@ -694,7 +694,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     style: QuickNoteTheme.serifTitle(context, size: 21),
                   ),
                   Text(
-                    'Buku catatan · ${_formattedTodayDate()}',
+                    'Buku catatan v${_status.appVersion} · ${_formattedTodayDate()}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -825,7 +825,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   onSubmitted: (_) => _submitActivationToken(),
                   style: TextStyle(fontSize: 13.5, height: 1.4, color: p.inkPrimary),
                   decoration: const InputDecoration(
-                    hintText: 'Contoh format: QN1....',
+                    hintText: 'Tempel token aktivasi dari pemilik aplikasi...',
                   ),
                 ),
                 if (_activationError != null) ...[
@@ -2192,7 +2192,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         Divider(height: 1, thickness: 1, color: p.ruleHairline),
         const SizedBox(height: 22),
         Text(
-          'Status Aktivasi Perangkat',
+          'Status Aktivasi & Versi (v${_status.appVersion})',
           style: QuickNoteTheme.serifTitle(context, size: 19),
         ),
         const SizedBox(height: 8),

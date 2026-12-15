@@ -166,6 +166,12 @@ class MainActivity : FlutterActivity() {
         val accConnected = QuickNoteAccessibilityService.instance != null
         val accEnabled = accConnected || QuickNoteAccessibilityService.isEnabled(this)
         val aiCfg = AiConfigStore.load(this)
+        val appVer = try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
+        } catch (_: Throwable) {
+            "1.0"
+        }
         return mapOf(
             "overlayGranted" to accEnabled,
             "accessibilityGranted" to accEnabled,
@@ -174,7 +180,8 @@ class MainActivity : FlutterActivity() {
             "serviceRunning" to AccessibilityOverlayEngine.isOverlayVisible,
             "mode" to AccessibilityOverlayEngine.currentMode,
             "actionMode" to aiCfg.actionMode,
-            "apiKeyConfigured" to aiCfg.apiKey.isNotBlank()
+            "apiKeyConfigured" to aiCfg.apiKey.isNotBlank(),
+            "appVersion" to appVer
         )
     }
 

@@ -37,7 +37,12 @@ android {
         minSdk = 30
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        val rawVerName = flutter.versionName
+        versionName = if (Regex("""^\d+\.\d+\.0$""").matches(rawVerName)) {
+            rawVerName.removeSuffix(".0")
+        } else {
+            rawVerName
+        }
     }
 
     signingConfigs {
@@ -58,6 +63,8 @@ android {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = if (resolvedKeystoreFile != null) {
                 signingConfigs.getByName("release")
             } else {

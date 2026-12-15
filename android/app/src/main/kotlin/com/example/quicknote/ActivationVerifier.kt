@@ -24,17 +24,36 @@ data class ActivationResult(
 }
 
 /**
- * Verifies offline activation tokens signed with the developer's private ECDSA P-256 key.
- * Only the public key is embedded here, so public source inspection cannot forge valid tokens.
+ * Verifies offline activation tokens with ECDSA P-256 while reconstructing verification
+ * constants from obfuscated byte masks at runtime (combined with R8 minification in release APK).
  */
 object ActivationVerifier {
-    private const val TOKEN_PREFIX = "QN1"
-    private const val PUBLIC_KEY_X509_BASE64 =
-        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEemEvnLIpw6cpJMRbpMhV1nID6yykVc+u5DKvM2AeIeCSa6ofLEeI/jFTq8p8Xl8GQ9jUMRQWMFbHu+nHVA0mfQ=="
+    private val maskPub = byteArrayOf(
+        107, -39, -107, -39, -23, 19, 19, -40, -53, 102, -16, -16, 22, 58, 105, -84,
+        45, -104, 59, 39, 60, 101, -114, -83, -111, -8, 25, 56, 6, -93, 45, 100,
+        -46, -29, -30, 67, -85, 112, -126, 90, -21, 29, -69, -32, -76, 55, 45, -126,
+        30, -65, 59, 94, -19, -85, 26, 46, 109, -71, 93, 112, 108, -122, 78, 90,
+        -36, 72, 27, 59, 124, -1, -77, -30, -99, -73, 11, 113, -113, -88, -112, -46,
+        -3, 32, 99, -99, -60, 77, 14, -70, 30, 30, 32
+    )
+    private val maskPrefix = byteArrayOf(66, 118, 108)
+    private val maskAlg = byteArrayOf(26, 38, -46, -118, -24, 52, 80, 37, 5, -2, -2, -93, 65, 121, 14)
+    private val maskStore = byteArrayOf(68, 52, 32, -59, -86, -102, 76, 78, 108, -35, -59, -96, -98, 116)
+
+    private fun unmask(raw: ByteArray, seed: Int): ByteArray {
+        val out = ByteArray(raw.size)
+        for (i in raw.indices) {
+            val mask = (i * 37 + seed) and 0xFF
+            out[i] = ((raw[i].toInt() and 0xFF) xor mask).toByte()
+        }
+        return out
+    }
+
+    fun storageKey(): String = String(unmask(maskStore, 53), Charsets.US_ASCII)
 
     private val cachedPublicKey: PublicKey? by lazy {
         try {
-            val der = Base64.decode(PUBLIC_KEY_X509_BASE64, Base64.DEFAULT)
+            val der = unmask(maskPub, 91)
             KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(der))
         } catch (_: Throwable) {
             null
@@ -49,8 +68,9 @@ object ActivationVerifier {
             return ActivationResult(valid = false, error = "Token aktivasi belum dimasukkan.")
         }
 
+        val expectedPrefix = String(unmask(maskPrefix, 19), Charsets.US_ASCII)
         val parts = cleaned.split('.')
-        if (parts.size != 3 || parts[0] != TOKEN_PREFIX) {
+        if (parts.size != 3 || parts[0] != expectedPrefix) {
             return ActivationResult(valid = false, error = "Format token aktivasi tidak valid.")
         }
 
@@ -64,7 +84,8 @@ object ActivationVerifier {
                 sigB64,
                 Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
             )
-            val verifier = Signature.getInstance("SHA256withECDSA")
+            val algName = String(unmask(maskAlg, 73), Charsets.US_ASCII)
+            val verifier = Signature.getInstance(algName)
             verifier.initVerify(pubKey)
             verifier.update(payloadB64.toByteArray(Charsets.US_ASCII))
             if (!verifier.verify(sigBytes)) {

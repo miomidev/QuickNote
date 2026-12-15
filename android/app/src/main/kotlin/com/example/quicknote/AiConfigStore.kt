@@ -104,7 +104,7 @@ object AiConfigStore {
 
     fun getActivationStatus(context: Context): ActivationResult {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val savedToken = prefs.getString("activationToken", null)
+        val savedToken = prefs.getString(ActivationVerifier.storageKey(), null)
         if (savedToken.isNullOrBlank()) {
             return ActivationResult(valid = false, error = "")
         }
@@ -118,7 +118,7 @@ object AiConfigStore {
         if (check.valid) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
-                .putString("activationToken", ActivationVerifier.normalizeToken(rawToken))
+                .putString(ActivationVerifier.storageKey(), ActivationVerifier.normalizeToken(rawToken))
                 .apply()
         }
         return check
@@ -126,6 +126,6 @@ object AiConfigStore {
 
     fun clearActivation(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().remove("activationToken").apply()
+        prefs.edit().remove(ActivationVerifier.storageKey()).apply()
     }
 }

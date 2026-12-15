@@ -10,6 +10,7 @@ class OverlayStatus {
     required this.mode,
     required this.actionMode,
     required this.apiKeyConfigured,
+    this.appVersion = '1.0',
   });
 
   factory OverlayStatus.empty() => const OverlayStatus(
@@ -21,6 +22,7 @@ class OverlayStatus {
         mode: 'auto',
         actionMode: 'ask_ai',
         apiKeyConfigured: false,
+        appVersion: '1.0',
       );
 
   factory OverlayStatus.fromMap(Map<dynamic, dynamic> map) {
@@ -33,6 +35,7 @@ class OverlayStatus {
       mode: (map['mode'] as String?) ?? 'auto',
       actionMode: (map['actionMode'] as String?) ?? 'ask_ai',
       apiKeyConfigured: map['apiKeyConfigured'] == true,
+      appVersion: (map['appVersion'] as String?) ?? '1.0',
     );
   }
 
@@ -44,6 +47,7 @@ class OverlayStatus {
   final String mode;
   final String actionMode;
   final bool apiKeyConfigured;
+  final String appVersion;
 
   OverlayStatus copyWith({
     bool? overlayGranted,
@@ -54,6 +58,7 @@ class OverlayStatus {
     String? mode,
     String? actionMode,
     bool? apiKeyConfigured,
+    String? appVersion,
   }) {
     return OverlayStatus(
       overlayGranted: overlayGranted ?? this.overlayGranted,
@@ -64,6 +69,7 @@ class OverlayStatus {
       mode: mode ?? this.mode,
       actionMode: actionMode ?? this.actionMode,
       apiKeyConfigured: apiKeyConfigured ?? this.apiKeyConfigured,
+      appVersion: appVersion ?? this.appVersion,
     );
   }
 }
