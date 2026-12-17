@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuickNote</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <h1 class="serif-title brand-title">QuickNote</h1>
+        <p id="topbar-subtitle" class="brand-subtitle">Buku catatan v1.1</p>
+      </div>
+      <div class="topbar-actions">
+        <span id="topbar-status-chip" class="status-chip">Terkunci</span>
+        <button id="open-full-tab-btn" type="button" class="icon-btn" aria-label="Buka di tab penuh" title="Buka di tab penuh">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M14 3h7v7"></path>
+            <path d="M10 14L21 3"></path>
+            <path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"></path>
+          </svg>
+        </button>
+        <button id="theme-toggle-btn" type="button" class="icon-btn" aria-label="Ganti ke tema malam gelap" title="Tema malam gelap">
+          <svg id="theme-icon-dark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <svg id="theme-icon-light" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="loading-view" class="center-state">
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="muted-text">Memeriksa status aktivasi...</p>
+    </div>
+
+    <main id="activation-view" class="main-scroll" hidden>
+      <section class="surface-sheet activation-sheet">
+        <h2 class="serif-title section-title">Aktivasi QuickNote</h2>
+        <p class="body-muted">
+          Aplikasi ini dilindungi token aktivasi tim. Tempel token yang dibagikan pemilik aplikasi untuk membuka Lembar Catatan, Arsip, dan lencana QN di browser.
+        </p>
+        <div class="field-block">
+          <label for="activation-token-input" class="field-label">Token Aktivasi</label>
+          <textarea id="activation-token-input" class="text-input" rows="3" placeholder="Tempel token aktivasi dari pemilik aplikasi..."></textarea>
+        </div>
+        <div id="activation-error-box" class="alert-box alert-error" hidden></div>
+        <div class="btn-wrap">
+          <button id="activate-submit-btn" type="button" class="btn-primary">Aktivasi Sekarang</button>
+          <button id="paste-token-btn" type="button" class="btn-outline">Tempel Token</button>
+        </div>
+      </section>
+    </main>
+
+    <div id="workspace-shell" class="workspace-shell" hidden>
+      <nav class="tab-nav" aria-label="Navigasi utama">
+        <button type="button" class="nav-tab-btn" data-tab="sheet" aria-selected="true">Lembar</button>
+        <button type="button" class="nav-tab-btn" data-tab="archive" aria-selected="false">Arsip</button>
+        <button type="button" class="nav-tab-btn" data-tab="settings" aria-selected="false">Setelan</button>
+      </nav>
+
+      <main class="main-scroll">
+        <section id="tab-sheet" class="tab-panel">
+          <div class="surface-sheet">
+            <h2 id="focal-badge-title" class="serif-title section-title">Lencana tangkapan layar</h2>
+            <p id="focal-badge-desc" class="body-muted">
+              Menampilkan tombol kecil QN di tepi tab web. Tahan 0.5 detik untuk ubah opasitas 0% atau 100%, dan ketuk ganda dalam 200ms untuk Pindai &amp; Isi tanpa toast.
+            </p>
+            <div id="missing-key-banner" class="alert-box alert-error" hidden>
+              <span>Kunci API model belum diisi untuk mode Tanya AI dan Isi Otomatis.</span>
+              <button id="go-to-settings-key-btn" type="button" class="btn-inline">Isi Kunci</button>
+            </div>
+            <div class="field-block">
+              <span class="field-label-muted">Tindakan saat lencana diketuk</span>
+              <div id="action-mode-seg" class="seg-bar" role="group" aria-label="Tindakan saat lencana diketuk">
+                <button type="button" class="seg-btn" data-value="copy">Salin Teks</button>
+                <button type="button" class="seg-btn" data-value="ask_ai">Tanya AI</button>
+                <button type="button" class="seg-btn" data-value="auto_answer">Isi Otomatis</button>
+              </div>
+            </div>
+            <div class="field-block">
+              <div id="extraction-mode-seg" class="seg-bar" role="group" aria-label="Mode deteksi soal">
+                <button type="button" class="seg-btn" data-value="auto">Deteksi Otomatis</button>
+                <button type="button" class="seg-btn" data-value="pg">PG</button>
+                <button type="button" class="seg-btn" data-value="essay">Uraian</button>
+              </div>
+            </div>
+            <button id="toggle-badge-btn" type="button" class="btn-primary full-width">Tampilkan Lencana QN</button>
+          </div>
+
+          <hr class="hairline">
+
+          <div class="row-between">
+            <h2 class="serif-title section-title">Lembar Catatan</h2>
+            <div id="editor-type-seg" class="seg-bar seg-compact" role="group" aria-label="Jenis catatan">
+              <button type="button" class="seg-btn" data-value="Pilihan Ganda">Pilihan Ganda</button>
+              <button type="button" class="seg-btn" data-value="Essay">Uraian</button>
+            </div>
+          </div>
+
+          <div class="sheet-grid">
+            <div class="field-block">
+              <label for="editor-question" class="field-label">Teks Pertanyaan atau Catatan</label>
+              <textarea id="editor-question" class="text-input" rows="5" placeholder="Tulis catatan atau muat hasil tangkapan soal di sini..."></textarea>
+            </div>
+            <div id="editor-options-wrap" class="field-block">
+              <label for="editor-options" class="field-label">Daftar Pilihan Jawaban (A sampai E)</label>
+              <textarea id="editor-options" class="text-input" rows="5" placeholder="A. Pilihan pertama&#10;B. Pilihan kedua&#10;C. Pilihan ketiga"></textarea>
+            </div>
+          </div>
+
+          <div class="field-block">
+            <button id="toggle-raw-importer-btn" type="button" class="btn-outline">Uji pengurai dari teks mentah</button>
+            <div id="raw-importer-box" class="importer-box" hidden>
+              <label for="raw-ocr-input" class="field-label">Teks Mentah Hasil Salinan Web</label>
+              <textarea id="raw-ocr-input" class="text-input" rows="4" placeholder="Tempel teks halaman yang belum rapi di sini..."></textarea>
+              <div class="btn-wrap">
+                <button id="parse-raw-btn" type="button" class="btn-outline">Pisahkan Soal &amp; Opsi</button>
+                <button id="sample-pg-btn" type="button" class="btn-outline">Muat Sampel PG</button>
+                <button id="sample-essay-btn" type="button" class="btn-outline">Muat Sampel Uraian</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="btn-wrap">
+            <button id="copy-editor-btn" type="button" class="btn-primary">Salin Soal &amp; Pilihan</button>
+            <button id="clear-sheet-btn" type="button" class="btn-outline">Kosongkan Lembar</button>
+          </div>
+        </section>
+
+        <section id="tab-archive" class="tab-panel" hidden>
+          <div id="archive-empty-view" class="empty-state" hidden>
+            <h2 class="serif-title section-title">Arsip catatan masih kosong</h2>
+            <p class="body-muted">
+              Setiap soal yang kamu pindai lewat lencana QN akan tersimpan di halaman ini beserta jawaban dan penalaran modelnya.
+            </p>
+            <button id="empty-back-sheet-btn" type="button" class="btn-primary">Buka Lembar Utama</button>
+          </div>
+
+          <div id="archive-content-view" hidden>
+            <div class="row-between">
+              <div>
+                <h2 class="serif-title section-title">Arsip Tangkapan</h2>
+                <p id="archive-count-text" class="brand-subtitle">0 entri tersimpan</p>
+              </div>
+              <button id="clear-archive-btn" type="button" class="btn-outline btn-danger-outline">Kosongkan Arsip</button>
+            </div>
+            <hr class="hairline">
+            <div id="archive-list" class="archive-list"></div>
+          </div>
+        </section>
+
+        <section id="tab-settings" class="tab-panel" hidden>
+          <h2 class="serif-title section-title">Sesi &amp; Cache Token (30 Menit)</h2>
+          <p class="body-muted">
+            Permintaan soal beruntun memakai satu sesi aktif yang sama agar prefix instruksi tidak dihitung ulang dari nol. Sesi baru dibuat otomatis setelah 30 menit tanpa aktivitas.
+          </p>
+          <div class="well-box row-between">
+            <div>
+              <p id="session-title-text" class="field-label">Belum ada sesi aktif</p>
+              <p id="session-sub-text" class="brand-subtitle">Sesi cache 30 menit dimulai otomatis saat soal pertama diproses.</p>
+            </div>
+            <button id="reset-session-btn" type="button" class="btn-outline">Mulai Sesi Baru</button>
+          </div>
+
+          <hr class="hairline">
+
+          <h2 class="serif-title section-title">Paket Penyedia Cepat</h2>
+          <p class="body-muted">
+            Pilih salah satu konfigurasi OpenAI-compatible di bawah ini untuk mengisi alamat endpoint dan nama model secara otomatis.
+          </p>
+          <div class="btn-wrap">
+            <button type="button" class="btn-outline preset-btn" data-url="https://openrouter.ai/api/v1" data-text="deepseek/deepseek-chat" data-vision="google/gemini-2.5-flash" data-routing="hybrid">
+              OpenRouter (DeepSeek + Gemini Flash)
+            </button>
+            <button type="button" class="btn-outline preset-btn" data-url="https://openrouter.ai/api/v1" data-text="deepseek/deepseek-chat" data-vision="qwen/qwen2.5-vl-72b-instruct" data-routing="hybrid">
+              OpenRouter (DeepSeek + Qwen-VL)
+            </button>
+            <button type="button" class="btn-outline preset-btn" data-url="https://api.deepseek.com/v1" data-text="deepseek-chat" data-vision="" data-routing="text_only">
+              DeepSeek Resmi (Khusus Teks)
+            </button>
+          </div>
+
+          <div class="surface-sheet">
+            <h2 class="serif-title section-title">Kredensial &amp; Rute Model</h2>
+            <div class="two-col">
+              <div class="field-block">
+                <label for="cfg-base-url" class="field-label">Alamat Endpoint API</label>
+                <input id="cfg-base-url" type="text" class="text-input" placeholder="https://openrouter.ai/api/v1">
+              </div>
+              <div class="field-block">
+                <label for="cfg-api-key" class="field-label">Kunci API Penyedia</label>
+                <div class="input-with-btn">
+                  <input id="cfg-api-key" type="password" class="text-input" placeholder="Masukkan kunci rahasia API penyedia">
+                  <button id="toggle-api-key-btn" type="button" class="btn-outline btn-eye" aria-label="Tampilkan kunci API">Lihat</button>
+                </div>
+              </div>
+            </div>
+            <div class="two-col">
+              <div class="field-block">
+                <label for="cfg-text-model" class="field-label">Model Teks Utama</label>
+                <input id="cfg-text-model" type="text" class="text-input" placeholder="deepseek/deepseek-chat">
+              </div>
+              <div class="field-block">
+                <label for="cfg-vision-model" class="field-label">Model Pembaca Gambar</label>
+                <input id="cfg-vision-model" type="text" class="text-input" placeholder="google/gemini-2.5-flash">
+              </div>
+            </div>
+
+            <div class="field-block">
+              <span class="field-label">Perlakuan Soal Bergambar</span>
+              <div id="vision-routing-seg" class="seg-bar" role="group" aria-label="Perlakuan Soal Bergambar">
+                <button type="button" class="seg-btn" data-value="hybrid">Otomatis</button>
+                <button type="button" class="seg-btn" data-value="always_vision">Selalu Gambar</button>
+                <button type="button" class="seg-btn" data-value="text_only">Hanya Teks</button>
+              </div>
+            </div>
+
+            <div class="field-block">
+              <span class="field-label">Kedalaman Penalaran (Reasoning Effort)</span>
+              <div id="reasoning-effort-seg" class="seg-bar" role="group" aria-label="Kedalaman Penalaran">
+                <button type="button" class="seg-btn" data-value="low">Rendah</button>
+                <button type="button" class="seg-btn" data-value="medium">Sedang</button>
+                <button type="button" class="seg-btn" data-value="high">Tinggi</button>
+              </div>
+              <p id="reasoning-effort-hint" class="brand-subtitle"></p>
+            </div>
+
+            <div class="field-block">
+              <label for="cfg-system-prompt" class="field-label">Instruksi Sistem (System Prompt)</label>
+              <p class="brand-subtitle">
+                Arahkan gaya bahasa atau aturan pengerjaan soal. Aturan penulisan alami humanizer-id dan format JSON tetap dikunci otomatis.
+              </p>
+              <textarea id="cfg-system-prompt" class="text-input" rows="4" placeholder="Tulis instruksi sistem..."></textarea>
+              <button id="restore-prompt-btn" type="button" class="btn-outline">Kembalikan Instruksi Bawaan</button>
+            </div>
+
+            <div id="api-test-status" class="alert-box" hidden></div>
+
+            <div class="btn-wrap">
+              <button id="save-settings-btn" type="button" class="btn-primary">Simpan Setelan</button>
+              <button id="test-api-btn" type="button" class="btn-outline">Uji Sambungan API</button>
+            </div>
+          </div>
+
+          <hr class="hairline">
+
+          <h2 id="license-heading" class="serif-title section-title">Status Aktivasi &amp; Versi (v1.1)</h2>
+          <div class="row-between">
+            <p id="license-status-text" class="field-label">Aktif</p>
+            <button id="lock-token-btn" type="button" class="btn-outline">Kunci &amp; Ganti Token</button>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast-bar" class="toast-bar" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <script src="shared/question_parser.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

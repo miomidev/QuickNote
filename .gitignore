@@ -51,6 +51,7 @@ app.*.map.json
 *.pem
 /android/key.properties
 /keys/
+/dist/
 
 # Widget Preview related
 .widget_preview/
